@@ -70,12 +70,40 @@ dan ditutup sebelum pindah modul berikutnya; jangan melompat.
       sukses/gagal tercatat di log; menu klik-kanan address bar
       (Tempel, Salin, Potong, Pilih semua)
 
-## Milestone 3 — Adblock lanjut
+## Milestone 3 — Scriptlet anti-iklan (selesai)
 
-- [ ] Scriptlet injection sejak dokumen dimuat (anti-anti-adblock)
-- [ ] Element picker + aturan kustom
-- [ ] Auto-update filter list terjadwal + whitelist per situs
-- [ ] Pengaturan izin situs per situs (ganti tolak-bawaan milestone 1)
+- [x] Aturan `##+js(...)` dari delapan daftar filter diterapkan
+      lewat `Engine::use_resources` +
+      `url_cosmetic_resources(url).injected_script` adblock-rust;
+      scriptlet disuntik sejak dokumen dibuat per navigasi/host,
+      script lama dicabut, toggle global dan whitelist per situs
+      dihormati, dan SPA tidak disuntik ulang agar proxy tidak
+      dobel
+- [x] Sumber daya scriptlet diunduh saat pertama jalan ke folder
+      data `filters/scriptlets/`, tidak dibundel: modul resmi
+      uBlock Origin (GPL-3.0, graf impor dari `scriptlets.js`)
+      dan Brave adblock-resources (MPL-2.0). Status/jumlah/
+      atribusi tampil sejajar daftar filter di Pengaturan >
+      Adblock; tombol perbarui memperbarui daftar + scriptlet;
+      gagal unduh tercatat, bisa dicoba lagi, dan network/
+      cosmetic tetap jalan dengan salinan lama bila ada
+- [x] Izin scriptlet tepercaya hanya untuk empat daftar uBlock
+      Origin; daftar lain tidak diberi izin tepercaya. Cache
+      kompilasi mesin ikut batal bila sumber daya berubah
+- [x] Diagnostik live: log nama/jumlah scriptlet per halaman,
+      panel perisai menampilkan status halaman aktif, dan
+      Pengaturan menampilkan status sumber daya. Target uji
+      YouTube Music adalah mendekati hasil Brave pada lagu yang
+      sama, bukan jaminan bebas iklan 100% karena iklan
+      first-party tetap kucing-kucingan
+
+## Milestone 3.1 — Adblock lanjut (tertunda eksplisit)
+
+- [ ] Element picker + aturan kustom pengguna
+- [ ] Auto-update daftar filter dan sumber daya scriptlet
+      terjadwal
+- [ ] Pengaturan izin situs per situs (ganti tolak-bawaan
+      milestone 1)
 
 ## Milestone 4 — Kebutuhan harian + tab tidur + Mode Beku
 

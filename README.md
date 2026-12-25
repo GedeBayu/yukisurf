@@ -11,18 +11,20 @@ Edge/Chrome dan update keamanan mesinnya diurus Microsoft.
 
 ## Status
 
-Milestone 2.1 — fondasi (shell, multi-tab, navigasi, session restore,
+Milestone 3 — fondasi (shell, multi-tab, navigasi, session restore,
 pengaturan tersimpan, log diagnostik live, cek komponen web,
-copy-paste address bar + menu klik-kanan),
-updater dua klik di Pengaturan > Pembaruan, dan adblock inti:
-mesin adblock-rust (Brave) dengan network blocking + cosmetic
-filtering, delapan daftar filter yang diunduh dari sumber resminya
-saat pertama jalan (uBlock, EasyList, EasyPrivacy, Fanboy
-Annoyance/anti-cookie, ABPindo), perisai + penghitung diblokir di
-toolbar, toggle per situs, dan log request diblokir. Iklan
-first-party (Spotify/YouTube) tetap kucing-kucingan, tanpa jaminan
-100%. Mode Beku menyusul di milestone 4; lihat
-[ROADMAP.md](ROADMAP.md) untuk urutan dan daftar tertundanya.
+copy-paste address bar + menu klik-kanan), updater dua klik di
+Pengaturan > Pembaruan, dan adblock dengan network blocking,
+cosmetic filtering, serta scriptlet anti-iklan/anti-anti-adblock
+sejak dokumen dibuat. Delapan daftar filter dan sumber daya
+scriptlet uBlock Origin/Brave diunduh dari sumber resminya saat
+pertama jalan (tidak dibundel karena lisensinya), lengkap status,
+atribusi, perisai + penghitung diblokir, toggle per situs, dan log
+diagnostik. Scriptlet membantu iklan first-party seperti
+YouTube/YouTube Music, tetapi tetap kucing-kucingan dan tanpa
+jaminan 100%. Element picker, aturan kustom, auto-update terjadwal,
+dan izin per situs tertunda eksplisit ke milestone 3.1; Mode Beku
+tetap milestone 4. Lihat [ROADMAP.md](ROADMAP.md).
 
 ## Menjalankan
 
@@ -35,7 +37,8 @@ menampilkan halaman bantuan dengan tombol unduh resminya dan tidak
 menginstal apa pun otomatis. Binary belum ditandatangani kode, jadi
 Windows SmartScreen mungkin memberi peringatan.
 
-Data pengguna (pengaturan, sesi tab, profil, log, daftar filter)
+Data pengguna (pengaturan, sesi tab, profil, log, daftar filter,
+dan sumber daya scriptlet)
 tersimpan di `%LOCALAPPDATA%\YukiSurf\`.
 
 ## Membangun dari sumber
@@ -54,6 +57,8 @@ Cross-compile dari Linux memakai `cargo-xwin`
 
 Unlicense — bebas dipakai, diubah, dan disebarluaskan tanpa syarat.
 Komponen pihak ketiga tetap tunduk pada lisensi masing-masing:
-mesin WebView2 (Microsoft), adblock-rust (MPL-2.0), dan daftar
-filter yang diunduh dari sumbernya saat pertama jalan (GPL-3.0 /
-CC BY-SA / CC BY; atribusi lengkap di Pengaturan > Adblock).
+mesin WebView2 (Microsoft), adblock-rust (MPL-2.0), daftar filter,
+dan sumber daya scriptlet yang diunduh dari sumbernya saat pertama
+jalan (uBlock Origin GPL-3.0, Brave adblock-resources MPL-2.0,
+daftar lain GPL-3.0/CC BY-SA/CC BY; atribusi lengkap di
+Pengaturan > Adblock).

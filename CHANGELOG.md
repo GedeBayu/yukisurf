@@ -1,5 +1,42 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.3 — Scriptlet anti-iklan
+
+- Aturan scriptlet `##+js(...)` dari daftar filter sekarang benar-
+  benar diterapkan, bukan lagi terabaikan. Scriptlet disuntik sejak
+  dokumen dibuat sesuai host sebelum player membaca respons,
+  termasuk aturan YouTube/YouTube Music seperti `json-prune` dan
+  `set-constant` untuk `adPlacements`, `playerAds`, dan `adSlots`.
+  Script lama dicabut tiap navigasi dokumen utama; toggle global
+  dan whitelist per situs mematikan injeksi; rute SPA tidak
+  disuntik ulang agar tidak dobel.
+- Sumber daya scriptlet resmi uBlock Origin (GPL-3.0) dan Brave
+  adblock-resources (MPL-2.0) diunduh dari sumbernya saat pertama
+  jalan ke folder data `filters/scriptlets/`, tidak dibundel di
+  repo/rilis. Status, jumlah sumber daya, dan atribusi tampil di
+  Pengaturan > Adblock sejajar daftar filter; tombol
+  "Perbarui daftar filter" ikut memperbaruinya. Gagal unduh
+  tercatat dan bisa dicoba lagi; adblock jaringan/kosmetik tetap
+  jalan, memakai salinan lama bila tersedia.
+- Scriptlet tepercaya hanya diizinkan untuk empat daftar uBlock
+  Origin, bukan semua daftar. Cache kompilasi mesin batal sendiri
+  bila daftar atau sumber daya scriptlet berubah.
+- Diagnostik: log mencatat jumlah dan nama scriptlet yang
+  diterapkan per halaman, panel perisai menampilkan status
+  scriptlet halaman aktif, dan Pengaturan menampilkan status
+  sumber dayanya.
+- Konteks uji pemilik: pada milestone 2.1, 7 dari 10 lagu YouTube
+  Music kena iklan di YukiSurf lawan 2 dari 10 di Brave. Milestone
+  ini menargetkan mendekati angka Brave pada 10 lagu yang sama,
+  tetapi iklan YouTube first-party tetap kucing-kucingan dan tidak
+  dijanjikan bebas 100% selamanya.
+- Element picker, aturan kustom pengguna, auto-update terjadwal,
+  dan izin per situs tetap tertunda eksplisit ke milestone 3.1;
+  Mode Beku tetap milestone 4.
+
+Update dari milestone 2.1 cukup dua klik di Pengaturan >
+Pembaruan. Lihat ROADMAP.md.
+
 ## v0.1.0-milestone.2.1 — Perbaikan copy-paste
 
 - Bug: copy-paste di address bar tidak bisa (harus mencari lewat

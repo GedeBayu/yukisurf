@@ -58,14 +58,24 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   worker thread dengan `UpdateEvent` ke shell. `CURRENT_VERSION`
   naik bersamaan tag rilis; nomor versi hanya tampil di bagian
   Pembaruan. Tidak ada update diam-diam.
-- `src/adblock.rs` — adblock inti (milestone 2): definisi 8 daftar
-  filter + URL sumber resmi, unduhan worker thread ke
-  `filters/` + `metadata.json`, validasi unduhan (bukan HTML,
-  tidak terpotong: content-length + baris terakhir utuh), cache
-  kompilasi `engine.dat`/`engine.key` (hash isi daftar; batal
-  sendiri bila daftar berubah), `AdblockShared` (mesin, toggle
-  global, whitelist host, URL dokumen per tab) yang dipakai shell
-  dan handler WebView2.
+- `src/adblock.rs` — adblock milestone 2+3: definisi 8 daftar
+  filter dan 2 sumber scriptlet + URL sumber resmi, unduhan worker
+  thread ke `filters/` + `metadata.json`, validasi unduhan (bukan
+  HTML, tidak terpotong: content-length + baris terakhir utuh),
+  cache kompilasi `engine.dat`/`engine.key` (hash isi daftar dan
+  sumber daya; batal sendiri bila salah satunya berubah),
+  `AdblockShared` (mesin, toggle global, whitelist host, URL
+  dokumen per tab, nama fungsi scriptlet, jumlah sumber daya) yang
+  dipakai shell dan handler WebView2.
+- `src/scriptlets.rs` — parser sumber daya scriptlet milestone 3.
+  Modul ES resmi uBlock Origin diunduh mengikuti graf impor dari
+  `scriptlets.js`, lalu deklarasi `function`/`class`,
+  `registerScriptlet(...)`, dan `builtinScriptlets.push(...)`
+  diubah menjadi `adblock::Resource` (konten base64, dependensi,
+  alias, izin tepercaya). Brave `resources.json` sudah berbentuk
+  array `Resource` adblock-rust dan tinggal divalidasi. Jangan
+  membundel berkas hasil unduhan ini ke repo/rilis karena lisensi
+  uBO GPL-3.0 dan Brave MPL-2.0.
 - `src/clipboard.rs` — clipboard native Windows (salin/baca
   `CF_UNICODETEXT`, pola FerraTune) + logika tempel murni
   (sanitasi baris baru, ganti seleksi, kursor di akhir tempelan)
@@ -101,14 +111,14 @@ Detail WebView2 yang penting:
   dan di luar halaman.
 - Izin situs (kamera/mikrofon/lokasi/notifikasi/dll.) ditolak
   bawaan di milestone 1 dan dicatat di log; pengaturan per situs
-  masuk milestone 3.
+  tertunda eksplisit ke milestone 3.1.
 - Unduhan dasar: `DownloadStarting` diarahkan ke folder Downloads
   pengguna (nama unik bila bentrok), dialog bawaan disembunyikan,
   status dicatat di log. Download manager penuh milestone 4.
 - Favicon lewat `ICoreWebView2_15::GetFavicon` (PNG) saat
   `FaviconChanged`; sebelum ada favicon, tab menampilkan inisial.
 
-## Adblock (milestone 2 selesai; lanjut milestone 3)
+## Adblock (milestone 2+3 selesai; lanjut milestone 3.1)
 
 Mesin `adblock` 0.14 (adblock-rust Brave, MPL-2.0) tanpa feature
 `single-thread` agar Engine Send+Sync (dikompilasi worker, dipakai
@@ -123,8 +133,9 @@ $document main-frame tidak ditegakkan, $generichide tetap bekerja
 lewat kosmetik). Request terblokir dijawab respons kosong sesuai
 tipe: script/style kosong, gambar GIF 1x1 transparan, subdocument
 HTML kosong, sisanya 204. Redirect resource ($redirect) belum
-dilayani (butuh resource scriptlet milestone 3); request-nya tetap
-diblokir kosong.
+belum dilayani sebagai respons pengganti; request-nya tetap
+diblokir kosong. Sumber daya scriptlet sekarang tersedia, tetapi
+jalur `$redirect` belum dihubungkan ke `WebResourceRequested`.
 
 Cosmetic: CSS spesifik situs disuntik dua jalur — script
 `AddScriptToExecuteOnDocumentCreated` dipasang di
@@ -134,8 +145,7 @@ membuangnya) dan `ExecuteScript` di NavigationCompleted/
 SourceChanged sebagai jaminan + rute SPA. Selector generik:
 class/id halaman dikumpulkan sekali per navigasi (dibatasi
 2000+2000) lalu `hidden_class_id_selectors`, kecuali $generichide.
-Filter prosedural yang bisa jadi CSS murni ikut dipakai;
-`injected_script`/scriptlet diabaikan sampai milestone 3. Situs
+Filter prosedural yang bisa jadi CSS murni ikut dipakai. Situs
 dengan ribuan selector spesifik (mis. detik.com ±5 ribu) berarti
 script kosmetik besar; pantau di perangkat pemilik.
 
@@ -146,10 +156,45 @@ di Pengaturan > Adblock. Daftar: uBlock filters/privacy/badware/
 quick-fixes (ublockorigin.github.io/uAssets), EasyList,
 EasyPrivacy (easylist.to), Fanboy Annoyance termasuk anti-cookie
 (secure.fanboy.co.nz), ABPindo (raw.githubusercontent.com).
-Pembaruan manual lewat tombol; auto-update terjadwal milestone 3.
+Pembaruan manual lewat tombol; auto-update terjadwal tertunda ke
+milestone 3.1.
 Gagal unduh: salinan lama dipakai bila ada (status "salinan
 lama"), kalau tidak ada sama sekali browser jalan tanpa adblock
 dan kegagalan tampil di Pengaturan + log, ada tombol coba lagi.
+
+Scriptlet milestone 3 memakai API resmi adblock-rust 0.14:
+`Engine::use_resources(resources)` memasang sumber daya dan
+`url_cosmetic_resources(url).injected_script` menghasilkan script
+untuk aturan `##+js(...)`. `Engine::serialize()` hanya menyimpan
+data filter, bukan resources, jadi `use_resources` wajib dipanggil
+setelah kompilasi maupun setelah deserialize cache. Sumber daya
+diunduh ke `filters/scriptlets/`: graf modul resmi uBlock Origin
+dari `https://raw.githubusercontent.com/gorhill/uBlock/master/src/js/resources/scriptlets.js`
+(GPL-3.0; berkas `.js` disimpan di `filters/scriptlets/ubo/`) dan
+`https://raw.githubusercontent.com/brave/adblock-resources/master/dist/resources.json`
+(Brave adblock-resources, MPL-2.0; disimpan sebagai
+`filters/scriptlets/brave-resources.json`). Keduanya tidak
+dibundel. Status, jumlah, lisensi, dan atribusi tampil sejajar
+daftar filter di Pengaturan > Adblock; tombol "Perbarui daftar
+filter" memperbarui daftar dan scriptlet. Bila unduhan scriptlet
+gagal, salinan lama dipakai bila valid; bila tidak ada, network
+dan cosmetic tetap jalan, status/log menunjukkan kegagalan, dan
+pengguna bisa mencoba lagi.
+
+Parsing daftar memberi `PermissionMask` tepercaya hanya kepada
+empat daftar `ubo-*`; EasyList, EasyPrivacy, Fanboy, dan ABPindo
+memakai izin bawaan. Ini penting agar aturan tepercaya YouTube
+dari daftar uBO diterapkan tanpa memberi kepercayaan yang sama ke
+semua daftar. Script hasil rakitan disuntik lewat
+`AddScriptToExecuteOnDocumentCreated` pada NavigationStarting,
+dijaga cek hostname persis/subdomain di dalam wrapper, dan ID
+script lama dicabut sebelum memasang yang baru. Toggle global mati
+atau host whitelist berarti tidak ada CSS/scriptlet yang dipasang.
+Scriptlet tidak diinjeksi ulang pada NavigationCompleted/rute SPA
+agar proxy fungsi tidak dobel; CSS tetap punya jalur jaminan SPA.
+Log utama mencatat jumlah + nama scriptlet per dokumen yang
+memilikinya, panel perisai menampilkan status/nama halaman aktif,
+dan kegagalan pemasangan script dicatat lewat event log WebView.
 
 UI: perisai + penghitung per dokumen di toolbar (reset tiap
 NavigationStarting), panel per situs (toggle whitelist host
@@ -160,9 +205,14 @@ diingat, salin/bersihkan; log utama hanya ringkasan per halaman
 agar berkas tidak banjir). Config lama terbaca via default serde.
 
 Jujur soal batas: iklan first-party (Spotify/YouTube) perang
-kucing-tikus, tidak ada jaminan 100%. Spotify/YouTube/YouTube
-Music/GitHub/Discord web tidak boleh rusak: tidak ada aturan
-kustom agresif, exception daftar dihormati.
+kucing-tikus, tidak ada jaminan 100%. Konteks milestone 3 adalah
+uji pemilik 7/10 lagu YouTube Music kena iklan di milestone 2.1
+lawan 2/10 di Brave; targetnya mendekati Brave pada lagu yang sama,
+bukan janji bebas iklan. Spotify/YouTube/YouTube Music/GitHub/
+Discord web tidak boleh rusak: tidak ada aturan kustom agresif di
+luar daftar resmi, exception daftar dihormati. Element picker,
+aturan kustom pengguna, auto-update terjadwal, dan izin per situs
+tetap tertunda eksplisit ke milestone 3.1; Mode Beku milestone 4.
 
 ## Mode Beku (milestone 4) — spesifikasi terkunci
 
@@ -205,8 +255,10 @@ unduh manual hanya untuk memasang 1.1 pertama kali.
 Perilaku WebView2 (fokus, shortcut, resize/DPI, airspace panel,
 favicon, runtime LTSC, login persisten), self-replace/relaunch
 updater, dan adblock WebView2 asli (WebResourceRequested, injeksi
-CSS document-created, SPA) **tidak bisa dites dari Linux** — hanya
-terkompilasi. Mesin adblock-nya sendiri teruji di Linux dengan
-daftar sungguhan (lihat laporan milestone 2). Setiap milestone wajib disertai
+CSS/scriptlet document-created, timing sebelum player YouTube,
+SPA) **tidak bisa dites dari Linux** — hanya terkompilasi. Mesin
+adblock dan perakitan scriptlet teruji di Linux dengan daftar serta
+sumber daya sungguhan; hasil anti-iklan YouTube tetap hanya terbukti
+di laptop pemilik. Setiap milestone wajib disertai
 checklist tes sekali jalan untuk laptop pemilik, dan jangan klaim
 fitur Windows bekerja sebelum pemilik mengonfirmasi di perangkatnya.

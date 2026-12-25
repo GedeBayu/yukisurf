@@ -4,8 +4,12 @@
 //! supaya tidak ada masalah airspace (panel tertutup halaman web).
 
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::adblock::{
+    host_matches, host_of, AdblockShared, FilterEvent, ListState, ListStatus, LISTS,
+};
 use crate::address::{fallback_title, resolve_input, SearchEngine, NEW_TAB_URL};
 use crate::store::{Config, Session, SessionTab, Store};
 use crate::theme;
@@ -25,6 +29,11 @@ struct Tab {
     favicon: Option<egui::TextureHandle>,
     last_bounds: Option<(i32, i32, i32, i32)>,
     last_visible: bool,
+    /// Request diblokir adblock pada dokumen utama saat ini
+    /// (reset tiap navigasi dokumen utama).
+    blocked_count: u64,
+    /// Nilai blocked_count terakhir yang diringkas ke log utama.
+    blocked_logged: u64,
 }
 
 impl Tab {
@@ -44,6 +53,8 @@ impl Tab {
             favicon: None,
             last_bounds: None,
             last_visible: false,
+            blocked_count: 0,
+            blocked_logged: 0,
         }
     }
 
@@ -56,6 +67,7 @@ impl Tab {
 enum Panel {
     None,
     Settings,
+    Adblock,
 }
 
 enum RuntimeState {
@@ -94,6 +106,15 @@ pub struct YukiSurfApp {
     update_progress: Option<(u64, Option<u64>)>,
     notes_expanded: bool,
     last_update_check: Option<Instant>,
+    // Adblock (milestone 2).
+    adblock: Arc<AdblockShared>,
+    filter_rx: Option<Receiver<FilterEvent>>,
+    filter_statuses: Vec<ListStatus>,
+    filter_busy: bool,
+    filter_error: Option<String>,
+    blocked_log: Vec<String>,
+    blocked_total_session: u64,
+    attribution_expanded: bool,
 }
 
 impl YukiSurfApp {
@@ -103,6 +124,10 @@ impl YukiSurfApp {
         let (config, config_notes) = store.load_config();
         let (session, session_notes) = store.load_session();
         let (tx, rx) = mpsc::channel();
+        let adblock = Arc::new(AdblockShared::new(
+            config.adblock_enabled,
+            config.adblock_whitelist.clone(),
+        ));
 
         let mut app = YukiSurfApp {
             store,
@@ -132,6 +157,22 @@ impl YukiSurfApp {
             update_progress: None,
             notes_expanded: false,
             last_update_check: None,
+            adblock,
+            filter_rx: None,
+            filter_statuses: LISTS
+                .iter()
+                .map(|def| ListStatus {
+                    id: def.id.to_string(),
+                    state: ListState::Unknown,
+                    rule_count: 0,
+                    updated_at: None,
+                })
+                .collect(),
+            filter_busy: false,
+            filter_error: None,
+            blocked_log: Vec::new(),
+            blocked_total_session: 0,
+            attribution_expanded: false,
         };
         for note in notes.into_iter().chain(config_notes).chain(session_notes) {
             app.log_line(note);
@@ -162,6 +203,9 @@ impl YukiSurfApp {
         if app.config.auto_update_check {
             app.start_update_check(&cc.egui_ctx, true);
         }
+        // Daftar filter: unduh saat pertama jalan, sesudahnya dari
+        // salinan lokal + cache mesin. Di worker thread.
+        app.start_filter_prepare(&cc.egui_ctx, false);
         app
     }
 
@@ -320,6 +364,91 @@ impl YukiSurfApp {
         if keep_rx {
             self.update_rx = Some(rx);
         }
+    }
+
+    /// Siapkan daftar filter + mesin adblock di worker thread.
+    /// `force_update` mengunduh ulang semua daftar dari sumbernya.
+    fn start_filter_prepare(&mut self, ctx: &egui::Context, force_update: bool) {
+        if self.filter_busy {
+            return;
+        }
+        self.filter_busy = true;
+        self.filter_error = None;
+        if force_update {
+            self.log_line("Memperbarui daftar filter dari sumbernya…".to_string());
+        }
+        let (tx, rx) = mpsc::channel::<FilterEvent>();
+        self.filter_rx = Some(rx);
+        let dir = self.store.dir.clone();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("yukisurf-filters".into())
+            .spawn(move || {
+                crate::adblock::prepare(&dir, force_update, &tx);
+                ctx.request_repaint();
+            });
+        if let Err(e) = spawned {
+            self.filter_busy = false;
+            self.filter_error = Some(format!("Gagal memulai penyiapan adblock: {e}"));
+            self.log_line(format!("Gagal memulai penyiapan adblock: {e}"));
+        }
+    }
+
+    fn drain_filter_events(&mut self) {
+        let Some(rx) = self.filter_rx.take() else {
+            return;
+        };
+        let mut keep_rx = true;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                FilterEvent::Log(message) => self.log_line(message),
+                FilterEvent::Status(statuses) => self.filter_statuses = statuses,
+                FilterEvent::Done(result) => {
+                    self.filter_busy = false;
+                    keep_rx = false;
+                    match result {
+                        Ok((engine, statuses)) => {
+                            self.filter_statuses = statuses;
+                            self.filter_error = None;
+                            self.adblock.set_engine(engine);
+                            self.log_line(
+                                "Mesin adblock terpasang; muat ulang halaman yang                                  sudah terbuka agar perlindungan penuh berlaku."
+                                    .to_string(),
+                            );
+                        }
+                        Err((message, statuses)) => {
+                            self.filter_statuses = statuses;
+                            self.filter_error = Some(message);
+                        }
+                    }
+                }
+            }
+        }
+        if keep_rx {
+            self.filter_rx = Some(rx);
+        }
+    }
+
+    fn blocked_log_line(&mut self, source_host: &str, url: &str, kind: &str) {
+        let short_url: String = if url.chars().count() > 160 {
+            format!("{}…", url.chars().take(160).collect::<String>())
+        } else {
+            url.to_string()
+        };
+        let line = format!(
+            "[{}] {} ← {} ({})",
+            crate::store::timestamp(),
+            if source_host.is_empty() {
+                "?"
+            } else {
+                source_host
+            },
+            short_url,
+            kind
+        );
+        // Log diblokir dibatasi 300 baris terakhir; log utama hanya
+        // menerima ringkasan per halaman agar berkas tidak banjir.
+        push_capped(&mut self.blocked_log, line, 300);
     }
 
     fn save_config(&mut self) {
@@ -561,6 +690,8 @@ impl YukiSurfApp {
                 WebEvent::NavStarting { id, url } => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.loading = true;
+                        tab.blocked_count = 0;
+                        tab.blocked_logged = 0;
                         if !url.is_empty() {
                             tab.url = url;
                         }
@@ -568,9 +699,20 @@ impl YukiSurfApp {
                 }
                 WebEvent::NavCompleted { id, success, error } => {
                     let mut url = String::new();
+                    let mut blocked_summary = 0u64;
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.loading = false;
                         url = tab.url.clone();
+                        if tab.blocked_count > tab.blocked_logged {
+                            blocked_summary = tab.blocked_count;
+                            tab.blocked_logged = tab.blocked_count;
+                        }
+                    }
+                    if blocked_summary > 0 {
+                        self.log_line(format!(
+                            "Adblock: {blocked_summary} request diblokir di {}.",
+                            host_of(&url)
+                        ));
                     }
                     if !success {
                         self.log_line(format!(
@@ -631,6 +773,18 @@ impl YukiSurfApp {
                     }
                 }
                 WebEvent::Shortcut(shortcut) => self.handle_shortcut(shortcut),
+                WebEvent::Blocked {
+                    id,
+                    source_host,
+                    url,
+                    kind,
+                } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        tab.blocked_count += 1;
+                    }
+                    self.blocked_total_session += 1;
+                    self.blocked_log_line(&source_host, &url, &kind);
+                }
                 WebEvent::Log(message) => self.log_line(message),
             }
         }
@@ -654,7 +808,13 @@ impl YukiSurfApp {
             && self.hwnd.is_some()
         {
             let hwnd = self.hwnd.unwrap();
-            match Engine::new(hwnd, self.store.profile_dir(), self.tx.clone(), ctx.clone()) {
+            match Engine::new(
+                hwnd,
+                self.store.profile_dir(),
+                self.tx.clone(),
+                ctx.clone(),
+                self.adblock.clone(),
+            ) {
                 Ok(engine) => {
                     self.engine = Some(engine);
                     self.log_line("Mesin web terinisialisasi.".to_string());
@@ -880,6 +1040,59 @@ impl YukiSurfApp {
                 ui.painter().circle_filled(rect.center(), 4.0, theme::WARN);
             }
 
+            // Perisai adblock + penghitung diblokir di tab aktif.
+            {
+                let (blocked, host) = self
+                    .tabs
+                    .get(self.active)
+                    .map(|t| (t.blocked_count, host_of(&t.url)))
+                    .unwrap_or((0, String::new()));
+                let site_on = !host.is_empty() && self.adblock.site_enabled(&host);
+                let color = if !self.config.adblock_enabled || (!host.is_empty() && !site_on) {
+                    theme::TEXT_DIM
+                } else if self.filter_error.is_some() {
+                    theme::WARN
+                } else {
+                    theme::ACCENT
+                };
+                let tooltip = if !self.config.adblock_enabled {
+                    "Adblock mati (global)".to_string()
+                } else if self.filter_busy {
+                    "Adblock: menyiapkan daftar filter…".to_string()
+                } else if self.filter_error.is_some() {
+                    "Adblock belum aktif: daftar filter gagal dimuat".to_string()
+                } else if !host.is_empty() && !site_on {
+                    format!("Adblock mati untuk {host}")
+                } else {
+                    format!("Adblock aktif — {blocked} request diblokir di halaman ini")
+                };
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(22.0, 28.0), egui::Sense::click());
+                if response.hovered() || self.panel == Panel::Adblock {
+                    ui.painter().rect_filled(
+                        rect,
+                        egui::CornerRadius::same(8),
+                        egui::Color32::from_rgba_unmultiplied(127, 212, 255, 45),
+                    );
+                }
+                draw_shield(ui.painter(), rect.shrink2(egui::vec2(5.0, 6.0)), color);
+                if response.clicked() {
+                    self.panel = if self.panel == Panel::Adblock {
+                        Panel::None
+                    } else {
+                        Panel::Adblock
+                    };
+                }
+                response.on_hover_text(tooltip);
+                if blocked > 0 {
+                    ui.label(
+                        egui::RichText::new(blocked.to_string())
+                            .small()
+                            .strong()
+                            .color(color),
+                    );
+                }
+            }
             let response = ui.add_sized(
                 [ui.available_width(), 28.0],
                 egui::TextEdit::singleline(&mut self.address_text)
@@ -1021,6 +1234,8 @@ impl YukiSurfApp {
                             }
                         });
                         ui.add_space(12.0);
+                        self.adblock_section(ui);
+                        ui.add_space(12.0);
                         self.update_section(ui);
                         ui.add_space(12.0);
                         theme::glass_card().show(ui, |ui| {
@@ -1054,6 +1269,319 @@ impl YukiSurfApp {
                     });
                 });
             });
+    }
+
+    /// Panel kecil perisai: status adblock situs aktif + toggle
+    /// per situs (whitelist persisten, berlaku setelah muat ulang).
+    fn adblock_panel(&mut self, ui: &mut egui::Ui) {
+        let (host, blocked, is_new_tab) = self
+            .tabs
+            .get(self.active)
+            .map(|t| (host_of(&t.url), t.blocked_count, t.is_new_tab()))
+            .unwrap_or_default();
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            theme::glass_card().show(ui, |ui| {
+                ui.set_width(420.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(20.0, 24.0), egui::Sense::hover());
+                    draw_shield(ui.painter(), rect.shrink2(egui::vec2(3.0, 3.0)), theme::ACCENT);
+                    ui.label(egui::RichText::new("Adblock").strong().size(18.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Tutup").clicked() {
+                            self.panel = Panel::None;
+                        }
+                    });
+                });
+                if is_new_tab || host.is_empty() {
+                    ui.label(
+                        egui::RichText::new("Buka situs dulu untuk melihat status adblock-nya.")
+                            .color(theme::TEXT_DIM),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new(&host)
+                            .strong()
+                            .color(theme::TEXT),
+                    );
+                    let status = if !self.config.adblock_enabled {
+                        "Mati secara global (nyalakan di Pengaturan).".to_string()
+                    } else if self.filter_busy {
+                        "Menyiapkan daftar filter…".to_string()
+                    } else if let Some(error) = &self.filter_error {
+                        format!("Belum aktif: {error}")
+                    } else if !self.adblock.has_engine() {
+                        "Mesin belum siap.".to_string()
+                    } else if self.adblock.site_enabled(&host) {
+                        format!("Aktif — {blocked} request diblokir di halaman ini.")
+                    } else {
+                        "Mati untuk situs ini (whitelist).".to_string()
+                    };
+                    ui.label(egui::RichText::new(status).color(theme::TEXT_DIM));
+                    ui.add_space(6.0);
+                    let mut site_on = self.adblock.site_enabled(&host);
+                    let toggle_enabled = self.config.adblock_enabled;
+                    if ui
+                        .add_enabled(
+                            toggle_enabled,
+                            egui::Checkbox::new(&mut site_on, "Adblock untuk situs ini"),
+                        )
+                        .changed()
+                    {
+                        if site_on {
+                            self.config
+                                .adblock_whitelist
+                                .retain(|w| !host_matches(&host, w));
+                            self.log_line(format!("Adblock dinyalakan untuk {host}."));
+                        } else if !self
+                            .config
+                            .adblock_whitelist
+                            .iter()
+                            .any(|w| host_matches(&host, w))
+                        {
+                            self.config.adblock_whitelist.push(host.clone());
+                            self.log_line(format!("Adblock dimatikan untuk {host} (whitelist)."));
+                        }
+                        self.adblock
+                            .set_whitelist(self.config.adblock_whitelist.clone());
+                        self.save_config();
+                    }
+                    ui.label(
+                        egui::RichText::new("Perubahan berlaku setelah halaman dimuat ulang.")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Muat ulang halaman").clicked() {
+                            if let Some(view) = self.tabs[self.active].view.as_ref() {
+                                view.reload();
+                            }
+                            self.panel = Panel::None;
+                        }
+                        if ui.button("Pengaturan adblock").clicked() {
+                            self.panel = Panel::Settings;
+                        }
+                    });
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Iklan first-party seperti Spotify/YouTube adalah                          kucing-kucingan; tidak ada jaminan 100%.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+            });
+        });
+    }
+
+    /// Bagian Adblock di Pengaturan: toggle global, status daftar
+    /// filter, tombol perbarui, log diblokir, atribusi lisensi.
+    fn adblock_section(&mut self, ui: &mut egui::Ui) {
+        theme::glass_card().show(ui, |ui| {
+            ui.set_width(520.0);
+            ui.label(egui::RichText::new("Adblock").strong());
+            let mut enabled = self.config.adblock_enabled;
+            if ui
+                .checkbox(&mut enabled, "Aktifkan adblock")
+                .changed()
+            {
+                self.config.adblock_enabled = enabled;
+                self.adblock.set_enabled(enabled);
+                self.save_config();
+                self.log_line(format!(
+                    "Adblock global: {}.",
+                    if enabled { "menyala" } else { "mati" }
+                ));
+            }
+            let total_rules: usize = self.filter_statuses.iter().map(|s| s.rule_count).sum();
+            let summary = if self.filter_busy {
+                "Menyiapkan daftar filter…".to_string()
+            } else if self.adblock.has_engine() {
+                format!(
+                    "Aktif: {total_rules} aturan dari {} daftar.                      Sesi ini {} request diblokir.",
+                    self.filter_statuses
+                        .iter()
+                        .filter(|s| matches!(s.state, ListState::Active | ListState::Stale(_)))
+                        .count(),
+                    self.blocked_total_session
+                )
+            } else {
+                "Belum aktif.".to_string()
+            };
+            ui.label(egui::RichText::new(summary).small().color(theme::TEXT_DIM));
+            if let Some(error) = &self.filter_error {
+                ui.label(egui::RichText::new(error).small().color(theme::WARN));
+            }
+            ui.add_space(6.0);
+            // Status per daftar: nama | keadaan | aturan | diperbarui.
+            egui::Grid::new("filter-status-grid")
+                .num_columns(4)
+                .spacing([10.0, 3.0])
+                .show(ui, |ui| {
+                    for def in LISTS {
+                        let status = self.filter_statuses.iter().find(|s| s.id == def.id);
+                        ui.label(egui::RichText::new(def.name).small());
+                        let state_text = match status.map(|s| &s.state) {
+                            Some(ListState::Active) => "aktif".to_string(),
+                            Some(ListState::Downloading) => "mengunduh…".to_string(),
+                            Some(ListState::Unknown) => "belum diunduh".to_string(),
+                            Some(ListState::Failed(reason)) => format!("gagal: {reason}"),
+                            Some(ListState::Stale(reason)) => {
+                                format!("salinan lama (unduh gagal: {reason})")
+                            }
+                            None => "belum diunduh".to_string(),
+                        };
+                        ui.label(
+                            egui::RichText::new(state_text)
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        );
+                        let rules = status.map(|s| s.rule_count).unwrap_or(0);
+                        ui.label(
+                            egui::RichText::new(if rules > 0 {
+                                format!("{rules} aturan")
+                            } else {
+                                "—".to_string()
+                            })
+                            .small()
+                            .color(theme::TEXT_DIM),
+                        );
+                        let updated = status
+                            .and_then(|s| s.updated_at.clone())
+                            .map(|t| t.split(' ').next().unwrap_or("").to_string())
+                            .unwrap_or_else(|| "—".to_string());
+                        ui.label(egui::RichText::new(updated).small().color(theme::TEXT_DIM));
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let label = if self.filter_error.is_some() {
+                    "Coba lagi"
+                } else {
+                    "Perbarui daftar filter"
+                };
+                if ui
+                    .add_enabled(!self.filter_busy, egui::Button::new(label))
+                    .clicked()
+                {
+                    let ctx = ui.ctx().clone();
+                    self.start_filter_prepare(&ctx, true);
+                }
+                if self.filter_busy {
+                    ui.add(egui::Spinner::new().size(16.0));
+                }
+            });
+            ui.label(
+                egui::RichText::new(
+                    "Daftar diunduh dari sumber resminya dan disimpan di folder                      data (filters\\). Pembaruan otomatis terjadwal menyusul.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+            ui.add_space(8.0);
+            // Log request diblokir: collapsible, state diingat.
+            ui.horizontal(|ui| {
+                let label = if self.config.blocked_log_open {
+                    "–  Log request diblokir"
+                } else {
+                    "+  Log request diblokir"
+                };
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new(label).strong())
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::NONE),
+                    )
+                    .clicked()
+                {
+                    self.config.blocked_log_open = !self.config.blocked_log_open;
+                    self.save_config();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Bersihkan").clicked() {
+                        self.blocked_log.clear();
+                    }
+                    if ui.button("Salin log").clicked() {
+                        ui.ctx().copy_text(self.blocked_log.join("\n"));
+                    }
+                });
+            });
+            if self.config.blocked_log_open {
+                ui.label(
+                    egui::RichText::new("300 baris terakhir; yang lebih lama dibuang.")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt("blocked-log-scroll")
+                    .max_height(170.0)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        if self.blocked_log.is_empty() {
+                            ui.label(
+                                egui::RichText::new("Belum ada request yang diblokir.")
+                                    .small()
+                                    .color(theme::TEXT_DIM),
+                            );
+                        }
+                        for line in &self.blocked_log {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(line)
+                                        .monospace()
+                                        .small()
+                                        .color(theme::TEXT_DIM),
+                                )
+                                .selectable(true),
+                            );
+                        }
+                    });
+            }
+            ui.add_space(6.0);
+            // Atribusi lisensi daftar filter.
+            let label = if self.attribution_expanded {
+                "–  Atribusi & lisensi daftar filter"
+            } else {
+                "+  Atribusi & lisensi daftar filter"
+            };
+            if ui
+                .add(
+                    egui::Button::new(egui::RichText::new(label).small().color(theme::TEXT_DIM))
+                        .fill(egui::Color32::TRANSPARENT)
+                        .stroke(egui::Stroke::NONE),
+                )
+                .clicked()
+            {
+                self.attribution_expanded = !self.attribution_expanded;
+            }
+            if self.attribution_expanded {
+                for def in LISTS {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!(
+                                "{} — {} — lisensi {}\n{}",
+                                def.name, def.attribution, def.license, def.url
+                            ))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                        )
+                        .selectable(true),
+                    );
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "Mesin adblock: adblock-rust dari Brave (MPL-2.0).                          Daftar filter tidak dibundel; diunduh dari sumbernya.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+            }
+        });
     }
 
     /// Bagian Pembaruan: dua klik — Periksa pembaruan, lalu Unduh
@@ -1340,6 +1868,7 @@ impl eframe::App for YukiSurfApp {
         }
         self.drain_events(&ctx);
         self.drain_update_events();
+        self.drain_filter_events();
         self.init_engine_if_needed(&ctx);
         self.egui_shortcuts(&ctx);
 
@@ -1392,6 +1921,8 @@ impl eframe::App for YukiSurfApp {
                     _ => {
                         if self.panel == Panel::Settings {
                             self.settings_page(ui);
+                        } else if self.panel == Panel::Adblock {
+                            self.adblock_panel(ui);
                         } else if self
                             .tabs
                             .get(self.active)
@@ -1440,6 +1971,7 @@ impl eframe::App for YukiSurfApp {
             .unwrap_or(false)
             || self.checking_update
             || self.installing_update
+            || self.filter_busy
         {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
@@ -1580,6 +2112,49 @@ fn draw_reload(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) 
     );
     painter.line_segment(
         [tip, tip + egui::vec2(-radius * 0.1, radius * 0.55)],
+        stroke,
+    );
+}
+
+fn draw_shield(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let stroke = egui::Stroke::new(1.8, color);
+    let top = rect.top();
+    let bottom = rect.bottom();
+    let left = rect.left();
+    let right = rect.right();
+    let center_x = rect.center().x;
+    let points = vec![
+        egui::pos2(center_x, top),
+        egui::pos2(right, top + rect.height() * 0.18),
+        egui::pos2(right, top + rect.height() * 0.45),
+        egui::pos2(center_x, bottom),
+        egui::pos2(left, top + rect.height() * 0.45),
+        egui::pos2(left, top + rect.height() * 0.18),
+        egui::pos2(center_x, top),
+    ];
+    painter.add(egui::Shape::line(points, stroke));
+    // Tanda centang kecil di tengah perisai.
+    painter.line_segment(
+        [
+            egui::pos2(center_x - rect.width() * 0.18, rect.center().y),
+            egui::pos2(
+                center_x - rect.width() * 0.04,
+                rect.center().y + rect.height() * 0.14,
+            ),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(
+                center_x - rect.width() * 0.04,
+                rect.center().y + rect.height() * 0.14,
+            ),
+            egui::pos2(
+                center_x + rect.width() * 0.2,
+                rect.center().y - rect.height() * 0.16,
+            ),
+        ],
         stroke,
     );
 }

@@ -23,6 +23,12 @@ pub struct Config {
     /// Periksa pembaruan otomatis saat aplikasi dibuka (milestone
     /// 1.1; config lama tanpa field ini terbaca sebagai menyala).
     pub auto_update_check: bool,
+    /// Adblock global (milestone 2; config lama terbaca menyala).
+    pub adblock_enabled: bool,
+    /// Host yang adblock-nya dimatikan pengguna (whitelist).
+    pub adblock_whitelist: Vec<String>,
+    /// Panel log request diblokir terbuka/tertutup (diingat).
+    pub blocked_log_open: bool,
 }
 
 impl Default for Config {
@@ -32,6 +38,9 @@ impl Default for Config {
             log_open: false,
             restore_session: true,
             auto_update_check: true,
+            adblock_enabled: true,
+            adblock_whitelist: Vec::new(),
+            blocked_log_open: false,
         }
     }
 }
@@ -276,6 +285,9 @@ mod tests {
             log_open: true,
             restore_session: false,
             auto_update_check: false,
+            adblock_enabled: false,
+            adblock_whitelist: vec!["detik.com".to_string()],
+            blocked_log_open: true,
         };
         save_json(&path, &config).unwrap();
         let (loaded, notes): (Config, _) = load_json(&path);
@@ -284,6 +296,9 @@ mod tests {
         assert!(loaded.log_open);
         assert!(!loaded.restore_session);
         assert!(!loaded.auto_update_check);
+        assert!(!loaded.adblock_enabled);
+        assert_eq!(loaded.adblock_whitelist, vec!["detik.com".to_string()]);
+        assert!(loaded.blocked_log_open);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -299,6 +314,10 @@ mod tests {
         assert!(loaded.restore_session);
         // Config milestone 1 tanpa field updater: cek otomatis menyala.
         assert!(loaded.auto_update_check);
+        // Config sebelum milestone 2: adblock menyala, whitelist kosong.
+        assert!(loaded.adblock_enabled);
+        assert!(loaded.adblock_whitelist.is_empty());
+        assert!(!loaded.blocked_log_open);
         let _ = fs::remove_dir_all(&dir);
     }
 

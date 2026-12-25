@@ -8,6 +8,9 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
+
+use crate::adblock::AdblockShared;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shortcut {
@@ -66,6 +69,13 @@ pub enum WebEvent {
         kind: String,
     },
     Shortcut(Shortcut),
+    /// Satu request diblokir adblock (untuk penghitung + log).
+    Blocked {
+        id: u64,
+        source_host: String,
+        url: String,
+        kind: String,
+    },
     Log(String),
 }
 
@@ -99,9 +109,10 @@ impl Engine {
         profile_dir: PathBuf,
         tx: EventTx,
         ctx: egui::Context,
+        adblock: Arc<AdblockShared>,
     ) -> Result<Engine, String> {
         Ok(Engine {
-            inner: imp::Engine::new(hwnd, profile_dir, tx, ctx)?,
+            inner: imp::Engine::new(hwnd, profile_dir, tx, ctx, adblock)?,
         })
     }
 
@@ -164,6 +175,7 @@ mod imp {
             _profile_dir: PathBuf,
             _tx: EventTx,
             _ctx: egui::Context,
+            _adblock: Arc<AdblockShared>,
         ) -> Result<Engine, String> {
             Err("Mesin web hanya tersedia di Windows.".to_string())
         }
@@ -192,17 +204,23 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashSet;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
+    use std::rc::Rc;
     use std::sync::mpsc;
+
+    use crate::adblock::{host_of, Decision};
 
     use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
     use windows::core::{Interface, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
+    use windows::Win32::System::Com::IStream;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::LoadLibraryW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
-    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::Shell::{SHCreateMemStream, ShellExecuteW};
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     fn wide(text: &str) -> Vec<u16> {
@@ -261,6 +279,7 @@ mod imp {
         hwnd: HWND,
         tx: EventTx,
         ctx: egui::Context,
+        adblock: Arc<AdblockShared>,
     }
 
     impl Engine {
@@ -269,6 +288,7 @@ mod imp {
             profile_dir: PathBuf,
             tx: EventTx,
             ctx: egui::Context,
+            adblock: Arc<AdblockShared>,
         ) -> std::result::Result<Engine, String> {
             unsafe {
                 // WebView2 butuh COM single-threaded apartment. S_FALSE
@@ -310,6 +330,7 @@ mod imp {
                 hwnd: HWND(hwnd as *mut core::ffi::c_void),
                 tx,
                 ctx,
+                adblock,
             })
         }
 
@@ -356,11 +377,21 @@ mod imp {
                 let _ = controller.SetIsVisible(false);
             }
 
-            register_handlers(id, &controller, &webview, &self.tx, &self.ctx);
+            register_handlers(
+                id,
+                &controller,
+                &webview,
+                &self.env,
+                &self.tx,
+                &self.ctx,
+                &self.adblock,
+            );
 
             let tab = TabView {
                 controller,
                 webview,
+                id,
+                adblock: self.adblock.clone(),
             };
             if !url.is_empty() {
                 tab.navigate(url)?;
@@ -372,10 +403,13 @@ mod imp {
     pub struct TabView {
         controller: ICoreWebView2Controller,
         webview: ICoreWebView2,
+        id: u64,
+        adblock: Arc<AdblockShared>,
     }
 
     impl Drop for TabView {
         fn drop(&mut self) {
+            self.adblock.forget_tab(self.id);
             unsafe {
                 let _ = self.controller.Close();
             }
@@ -465,30 +499,50 @@ mod imp {
         format!("{name} ({})", kind.0)
     }
 
+    /// Keadaan cosmetic filtering per tab: id script document-created
+    /// yang terpasang (untuk dicabut sebelum navigasi berikutnya),
+    /// pengecualian generik, dan URL terakhir yang CSS-nya disuntik.
+    #[derive(Default)]
+    struct CosmeticState {
+        script_ids: Vec<String>,
+        exceptions: HashSet<String>,
+        generichide: bool,
+        last_url: String,
+    }
+
     fn register_handlers(
         id: u64,
         controller: &ICoreWebView2Controller,
         webview: &ICoreWebView2,
+        env: &ICoreWebView2Environment,
         tx: &EventTx,
         ctx: &egui::Context,
+        adblock: &Arc<AdblockShared>,
     ) {
+        let cosmetic = Rc::new(RefCell::new(CosmeticState::default()));
         let mut token: i64 = 0;
         unsafe {
             // --- Navigasi ---
             {
                 let (tx, ctx) = (tx.clone(), ctx.clone());
+                let adblock = adblock.clone();
+                let cosmetic = cosmetic.clone();
+                let webview_clone = webview.clone();
                 let handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
                         let mut uri = PWSTR::null();
                         if args.Uri(&mut uri).is_ok() {
-                            emit(
-                                &tx,
-                                &ctx,
-                                WebEvent::NavStarting {
-                                    id,
-                                    url: take_pwstr(uri),
-                                },
-                            );
+                            let url = take_pwstr(uri);
+                            adblock.set_doc_url(id, &url);
+                            // CSS kosmetik sedini mungkin: pasang
+                            // script document-created untuk dokumen
+                            // tujuan (dijaga cek host di dalam
+                            // script), cabut yang lama. Bila script
+                            // ini baru berlaku navigasi berikutnya,
+                            // NavigationCompleted menyuntik ulang
+                            // lewat ExecuteScript.
+                            prepare_cosmetic(&webview_clone, &adblock, &cosmetic, &url);
+                            emit(&tx, &ctx, WebEvent::NavStarting { id, url });
                         }
                     }
                     Ok(())
@@ -497,6 +551,8 @@ mod imp {
             }
             {
                 let (tx, ctx) = (tx.clone(), ctx.clone());
+                let adblock = adblock.clone();
+                let cosmetic = cosmetic.clone();
                 let handler =
                     NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
                         let (mut success, mut error) = (true, None);
@@ -514,6 +570,10 @@ mod imp {
                         }
                         emit(&tx, &ctx, WebEvent::NavCompleted { id, success, error });
                         if let Some(sender) = sender {
+                            // Pastikan CSS kosmetik terpasang di
+                            // dokumen ini + selector generik untuk
+                            // class/id yang ada di halaman.
+                            apply_cosmetic(&sender, &adblock, &cosmetic, &adblock.doc_url(id));
                             emit(&tx, &ctx, history_event(id, &sender));
                         }
                         Ok(())
@@ -522,18 +582,22 @@ mod imp {
             }
             {
                 let (tx, ctx) = (tx.clone(), ctx.clone());
+                let adblock = adblock.clone();
+                let cosmetic = cosmetic.clone();
                 let handler = SourceChangedEventHandler::create(Box::new(move |sender, _| {
                     if let Some(sender) = sender {
                         let mut uri = PWSTR::null();
                         if sender.Source(&mut uri).is_ok() {
-                            emit(
-                                &tx,
-                                &ctx,
-                                WebEvent::Source {
-                                    id,
-                                    url: take_pwstr(uri),
-                                },
-                            );
+                            let url = take_pwstr(uri);
+                            let changed = adblock.doc_url(id) != url;
+                            adblock.set_doc_url(id, &url);
+                            if changed {
+                                // SPA pindah rute tanpa navigasi
+                                // penuh: suntik ulang kosmetik untuk
+                                // URL baru.
+                                apply_cosmetic(&sender, &adblock, &cosmetic, &url);
+                            }
+                            emit(&tx, &ctx, WebEvent::Source { id, url });
                         }
                         emit(&tx, &ctx, history_event(id, &sender));
                     }
@@ -571,6 +635,24 @@ mod imp {
                         Ok(())
                     }));
                 let _ = webview.add_DocumentTitleChanged(&handler, &mut token);
+            }
+            // --- Adblock: cegat semua request jaringan ---
+            {
+                let (tx, ctx) = (tx.clone(), ctx.clone());
+                let adblock = adblock.clone();
+                let env = env.clone();
+                let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args {
+                        handle_resource_request(id, &env, &adblock, &args, &tx, &ctx);
+                    }
+                    Ok(())
+                }));
+                let _ = webview.add_WebResourceRequested(&handler, &mut token);
+                let all = wide("*");
+                let _ = webview.AddWebResourceRequestedFilter(
+                    PCWSTR::from_raw(all.as_ptr()),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                );
             }
             // --- Jendela baru menjadi tab baru ---
             {
@@ -845,6 +927,288 @@ mod imp {
             let mut token: i64 = 0;
             let _ = operation.add_StateChanged(&handler, &mut token);
             Ok(())
+        }
+    }
+
+    /// Petakan konteks WebView2 ke tipe request adblock-rust.
+    /// Fetch dipetakan ke xmlhttprequest (seperti uBlock Origin:
+    /// aturan $xhr memang dimaksudkan untuk API fetch juga).
+    fn request_type_name(context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
+        match context.0 {
+            1 => "document",
+            2 => "stylesheet",
+            3 => "image",
+            4 => "media",
+            5 => "font",
+            6 => "script",
+            7 | 8 => "xmlhttprequest",
+            11 => "websocket",
+            14 => "ping",
+            15 => "csp_report",
+            _ => "other",
+        }
+    }
+
+    fn handle_resource_request(
+        id: u64,
+        env: &ICoreWebView2Environment,
+        adblock: &Arc<AdblockShared>,
+        args: &ICoreWebView2WebResourceRequestedEventArgs,
+        tx: &EventTx,
+        ctx: &egui::Context,
+    ) {
+        unsafe {
+            let Ok(request) = args.Request() else {
+                return;
+            };
+            let mut uri = PWSTR::null();
+            if request.Uri(&mut uri).is_err() {
+                return;
+            }
+            let url = take_pwstr(uri);
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return;
+            }
+            let mut method = PWSTR::null();
+            let method = if request.Method(&mut method).is_ok() {
+                take_pwstr(method)
+            } else {
+                "GET".to_string()
+            };
+            let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+            let _ = args.ResourceContext(&mut context);
+            let request_type = request_type_name(context);
+            let source_url = adblock.doc_url(id);
+            match adblock.check(&url, &source_url, request_type, &method) {
+                Decision::Allow => {}
+                Decision::Rewrite(rewritten) => {
+                    // $removeparam: parameter pelacak dibuang.
+                    let wide_url = wide(&rewritten);
+                    let _ = request.SetUri(PCWSTR::from_raw(wide_url.as_ptr()));
+                }
+                Decision::Block => {
+                    if let Some(response) = blocked_response(env, request_type) {
+                        let _ = args.SetResponse(&response);
+                    }
+                    emit(
+                        tx,
+                        ctx,
+                        WebEvent::Blocked {
+                            id,
+                            source_host: host_of(&source_url),
+                            url,
+                            kind: request_type.to_string(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Respons kosong yang tidak merusak halaman: script/style
+    /// kosong valid, gambar 1x1 transparan, frame dokumen kosong,
+    /// sisanya 204 No Content.
+    fn blocked_response(
+        env: &ICoreWebView2Environment,
+        request_type: &str,
+    ) -> Option<ICoreWebView2WebResourceResponse> {
+        // GIF transparan 1x1.
+        const GIF_1X1: &[u8] = &[
+            0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c,
+            0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00,
+            0x3b,
+        ];
+        let (status, content_type, body): (i32, &str, &[u8]) = match request_type {
+            "script" => (200, "application/javascript", b""),
+            "stylesheet" => (200, "text/css", b""),
+            "image" => (200, "image/gif", GIF_1X1),
+            "subdocument" => (
+                200,
+                "text/html",
+                b"<!doctype html><html><body></body></html>",
+            ),
+            _ => (204, "text/plain", b""),
+        };
+        let stream: Option<IStream> = if body.is_empty() {
+            None
+        } else {
+            unsafe { SHCreateMemStream(Some(body)) }
+        };
+        let reason = wide("Blocked by YukiSurf");
+        let headers = wide(&format!(
+            "Content-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store",
+            body.len()
+        ));
+        unsafe {
+            env.CreateWebResourceResponse(
+                stream.as_ref(),
+                status,
+                PCWSTR::from_raw(reason.as_ptr()),
+                PCWSTR::from_raw(headers.as_ptr()),
+            )
+            .ok()
+        }
+    }
+
+    /// Script penyuntik CSS kosmetik. Dijaga cek host supaya script
+    /// untuk satu situs tidak pernah menyembunyikan elemen di situs
+    /// lain; MutationObserver memasang ulang style bila halaman
+    /// (SPA) membuangnya. Ini bukan scriptlet filter list.
+    fn cosmetic_script(host: &str, element_id: &str, css: &str) -> String {
+        let host_json = serde_json::to_string(host).unwrap_or_else(|_| "\"\"".to_string());
+        let css_json = serde_json::to_string(css).unwrap_or_else(|_| "\"\"".to_string());
+        let id_json = serde_json::to_string(element_id).unwrap_or_else(|_| "\"\"".to_string());
+        format!(
+            "(function(){{try{{var h={host_json};var loc=location.hostname.toLowerCase();\
+             if(loc!==h&&!loc.endsWith('.'+h))return;\
+             var css={css_json};if(!css)return;\
+             var apply=function(){{var el=document.getElementById({id_json});\
+             if(!el){{el=document.createElement('style');el.id={id_json};\
+             (document.head||document.documentElement).appendChild(el);}}\
+             if(el.textContent!==css)el.textContent=css;}};\
+             apply();\
+             if(document.documentElement&&window.MutationObserver){{\
+             new MutationObserver(function(){{apply();}}).observe(\
+             document.documentElement,{{childList:true,subtree:false}});}}\
+             }}catch(e){{}}}})();"
+        )
+    }
+
+    fn execute_script(webview: &ICoreWebView2, script: &str) {
+        let wide_script = wide(script);
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = webview.ExecuteScript(PCWSTR::from_raw(wide_script.as_ptr()), &handler);
+        }
+    }
+
+    /// Pasang script kosmetik document-created untuk URL tujuan dan
+    /// cabut script navigasi sebelumnya.
+    fn prepare_cosmetic(
+        webview: &ICoreWebView2,
+        adblock: &Arc<AdblockShared>,
+        cosmetic: &Rc<RefCell<CosmeticState>>,
+        url: &str,
+    ) {
+        let host = host_of(url);
+        {
+            let mut state = cosmetic.borrow_mut();
+            for script_id in state.script_ids.drain(..) {
+                let wide_id = wide(&script_id);
+                unsafe {
+                    let _ = webview
+                        .RemoveScriptToExecuteOnDocumentCreated(PCWSTR::from_raw(wide_id.as_ptr()));
+                }
+            }
+            state.last_url = url.to_string();
+        }
+        let Some(resources) = adblock.cosmetic(url) else {
+            return;
+        };
+        {
+            let mut state = cosmetic.borrow_mut();
+            state.exceptions = resources.exceptions.clone();
+            state.generichide = resources.generichide;
+        }
+        if resources.css.is_empty() {
+            return;
+        }
+        let script = cosmetic_script(&host, "yukisurf-cosmetic", &resources.css);
+        let wide_script = wide(&script);
+        let cosmetic_clone = cosmetic.clone();
+        let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+            move |error_code, script_id| {
+                // webview2-com mengonversi PCWSTR callback jadi String.
+                if error_code.is_ok() && !script_id.is_empty() {
+                    cosmetic_clone.borrow_mut().script_ids.push(script_id);
+                }
+                Ok(())
+            },
+        ));
+        unsafe {
+            let _ = webview.AddScriptToExecuteOnDocumentCreated(
+                PCWSTR::from_raw(wide_script.as_ptr()),
+                &handler,
+            );
+        }
+    }
+
+    /// Suntik CSS kosmetik ke dokumen yang sudah jalan (jaminan
+    /// setelah navigasi selesai / SPA pindah rute), lalu minta
+    /// class/id halaman untuk selector generik.
+    fn apply_cosmetic(
+        webview: &ICoreWebView2,
+        adblock: &Arc<AdblockShared>,
+        cosmetic: &Rc<RefCell<CosmeticState>>,
+        url: &str,
+    ) {
+        if url.is_empty() || url == "about:blank" {
+            return;
+        }
+        let host = host_of(url);
+        let Some(resources) = adblock.cosmetic(url) else {
+            return;
+        };
+        {
+            let mut state = cosmetic.borrow_mut();
+            state.exceptions = resources.exceptions.clone();
+            state.generichide = resources.generichide;
+            state.last_url = url.to_string();
+        }
+        if !resources.css.is_empty() {
+            execute_script(
+                webview,
+                &cosmetic_script(&host, "yukisurf-cosmetic", &resources.css),
+            );
+        }
+        if resources.generichide {
+            return;
+        }
+        // Kumpulkan class/id yang benar-benar ada (dibatasi) untuk
+        // selector generik; hasil JSON kembali lewat callback.
+        let collect = "(function(){try{var c={},i={},n=0;\
+            var els=document.querySelectorAll('[class],[id]');\
+            for(var k=0;k<els.length&&n<4000;k++){var e=els[k];\
+            if(e.id&&!i[e.id]){i[e.id]=1;n++;}\
+            if(e.classList){for(var j=0;j<e.classList.length;j++){\
+            var cl=e.classList[j];if(cl&&!c[cl]){c[cl]=1;n++;}}}}\
+            return JSON.stringify({c:Object.keys(c).slice(0,2000),\
+            i:Object.keys(i).slice(0,2000)});}catch(e){return '';}})()";
+        let wide_script = wide(collect);
+        let adblock_clone = adblock.clone();
+        let cosmetic_clone = cosmetic.clone();
+        let webview_clone = webview.clone();
+        let host_clone = host.clone();
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(move |error_code, result| {
+            if error_code.is_err() || result.is_empty() {
+                return Ok(());
+            }
+            let result_text = result;
+            // ExecuteScript mengembalikan hasil sebagai JSON string.
+            let inner: String = serde_json::from_str(&result_text).unwrap_or_default();
+            #[derive(serde::Deserialize)]
+            struct Collected {
+                c: Vec<String>,
+                i: Vec<String>,
+            }
+            let Ok(collected) = serde_json::from_str::<Collected>(&inner) else {
+                return Ok(());
+            };
+            let exceptions = cosmetic_clone.borrow().exceptions.clone();
+            let css = adblock_clone.generic_css(&collected.c, &collected.i, &exceptions);
+            if !css.is_empty() {
+                // Elemen style terpisah dari CSS spesifik situs
+                // supaya keduanya tidak saling menimpa.
+                execute_script(
+                    &webview_clone,
+                    &cosmetic_script(&host_clone, "yukisurf-cosmetic-generic", &css),
+                );
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = webview.ExecuteScript(PCWSTR::from_raw(wide_script.as_ptr()), &handler);
         }
     }
 }

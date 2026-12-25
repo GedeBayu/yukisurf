@@ -1,6 +1,7 @@
 // Tanpa jendela konsol di build release Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adblock;
 mod address;
 mod app;
 mod store;

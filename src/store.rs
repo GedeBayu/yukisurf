@@ -20,6 +20,9 @@ pub struct Config {
     pub log_open: bool,
     /// Pulihkan tab dari sesi sebelumnya saat dibuka.
     pub restore_session: bool,
+    /// Periksa pembaruan otomatis saat aplikasi dibuka (milestone
+    /// 1.1; config lama tanpa field ini terbaca sebagai menyala).
+    pub auto_update_check: bool,
 }
 
 impl Default for Config {
@@ -28,6 +31,7 @@ impl Default for Config {
             search_engine: SearchEngine::DuckDuckGo,
             log_open: false,
             restore_session: true,
+            auto_update_check: true,
         }
     }
 }
@@ -271,6 +275,7 @@ mod tests {
             search_engine: SearchEngine::Google,
             log_open: true,
             restore_session: false,
+            auto_update_check: false,
         };
         save_json(&path, &config).unwrap();
         let (loaded, notes): (Config, _) = load_json(&path);
@@ -278,6 +283,7 @@ mod tests {
         assert_eq!(loaded.search_engine, SearchEngine::Google);
         assert!(loaded.log_open);
         assert!(!loaded.restore_session);
+        assert!(!loaded.auto_update_check);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -291,6 +297,8 @@ mod tests {
         assert!(notes.is_empty());
         assert_eq!(loaded.search_engine, SearchEngine::Bing);
         assert!(loaded.restore_session);
+        // Config milestone 1 tanpa field updater: cek otomatis menyala.
+        assert!(loaded.auto_update_check);
         let _ = fs::remove_dir_all(&dir);
     }
 

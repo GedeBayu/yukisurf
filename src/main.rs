@@ -5,6 +5,7 @@ mod address;
 mod app;
 mod store;
 mod theme;
+mod updater;
 mod web;
 
 use eframe::egui;

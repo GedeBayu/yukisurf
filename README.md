@@ -11,14 +11,20 @@ Edge/Chrome dan update keamanan mesinnya diurus Microsoft.
 
 ## Status
 
-Milestone 1 (fondasi) — shell, multi-tab, navigasi, session restore,
-pengaturan tersimpan, log diagnostik live, dan cek komponen web.
-Adblock dan Mode Beku menyusul di milestone berikutnya; lihat
-[ROADMAP.md](ROADMAP.md) untuk urutan dan daftar tertundanya.
+Milestone 1.1 — fondasi milestone 1 (shell, multi-tab, navigasi,
+session restore, pengaturan tersimpan, log diagnostik live, cek
+komponen web) plus updater dalam aplikasi: update cukup dua klik di
+Pengaturan > Pembaruan ("Periksa pembaruan", lalu "Unduh dan
+pasang"), lengkap catatan rilis dan log pembaruan, terverifikasi
+SHA-256, tanpa unduh manual dari GitHub lagi. Adblock dan Mode Beku
+menyusul di milestone berikutnya; lihat [ROADMAP.md](ROADMAP.md)
+untuk urutan dan daftar tertundanya.
 
 ## Menjalankan
 
 Unduh zip dari GitHub Releases, ekstrak, jalankan `YukiSurf.exe`.
+Versi berikutnya cukup lewat Pengaturan > Pembaruan di dalam
+aplikasi.
 Butuh komponen WebView2 resmi Microsoft; di Windows 11 umumnya sudah
 terpasang, di sebagian edisi LTSC mungkin belum — YukiSurf akan
 menampilkan halaman bantuan dengan tombol unduh resminya dan tidak

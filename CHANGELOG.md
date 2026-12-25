@@ -1,5 +1,26 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.1.1 — Updater dalam aplikasi
+
+- Bagian Pembaruan di Pengaturan: update cukup dua klik —
+  "Periksa pembaruan", lalu "Unduh dan pasang" (hanya aktif bila
+  ada versi lebih baru). Versi saat ini hanya tampil di bagian ini.
+- Pemeriksaan ke GitHub Releases termasuk prerelease, dengan jalur
+  cadangan Atom feed bila API kena rate limit; hasil cek di-cache
+  1 menit. Cek otomatis saat aplikasi dibuka (bawaan menyala, bisa
+  dimatikan, tersimpan persisten; config lama tetap terbaca).
+- Catatan rilis versi baru tampil terbaca (collapsible), progres
+  unduhan tampil, unduhan diverifikasi SHA-256 sebelum dipasang,
+  lalu aplikasi membuka ulang dirinya; sesi tab dan pengaturan
+  tetap utuh. Tidak ada pembaruan diam-diam.
+- Log pembaruan live mencatat tiap tahap dan kegagalan beserta
+  sebabnya, bisa disalin dan dibersihkan, juga masuk log
+  diagnostik utama.
+
+Sekali ini saja unduh manual dari GitHub dan timpa exe lama;
+setelah itu semua update dari dalam aplikasi. Adblock menyusul di
+milestone 2. Lihat ROADMAP.md.
+
 ## v0.1.0-milestone.1 — Fondasi
 
 - Shell egui tema Yukino Glass dengan toolbar ringkas: tab strip,

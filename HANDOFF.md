@@ -48,6 +48,16 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   `*.corrupt.bak` dan dicatat, tidak pernah reset diam-diam.
   Field config baru wajib punya default serde agar berkas lama tetap
   terbaca tanpa mereset field lain.
+- `src/updater.rs` — updater dua klik dari GitHub Releases
+  (milestone 1.1, pola FerraTune): API + fallback Atom feed anti
+  rate limit 403, catatan rilis dari kedua jalur (Atom: HTML
+  dibersihkan jadi teks), cache hasil cek 1 menit, unduh aset
+  `YukiSurf.exe` dengan progres, verifikasi SHA-256 terhadap aset
+  `.sha256`, self-replace (rename exe berjalan → salin baru →
+  buka ulang → `cleanup_old_exe` saat start berikutnya), semua di
+  worker thread dengan `UpdateEvent` ke shell. `CURRENT_VERSION`
+  naik bersamaan tag rilis; nomor versi hanya tampil di bagian
+  Pembaruan. Tidak ada update diam-diam.
 - `src/theme.rs` — palet Yukino Glass + snowflake gambar manual.
 - `tools/make_icon.py` — ikon programatis (navy, Y ice-blue,
   snowflake) ke `assets/yukisurf.png` + `.ico` multi-ukuran;
@@ -123,13 +133,13 @@ clippy (termasuk target Windows) + tes, cross-compile
 `cargo xwin build --release --target x86_64-pc-windows-msvc` dari
 Linux, kemas zip + exe lepas, masing-masing `.sha256`, rilis
 prerelease per milestone di GitHub, CI Windows sebagai verifikasi.
-Updater dalam aplikasi masuk milestone 2; sampai itu pengguna
-mengunduh manual tiap milestone.
+Sejak milestone 1.1 pengguna update dari dalam aplikasi (dua klik);
+unduh manual hanya untuk memasang 1.1 pertama kali.
 
 ## Batas verifikasi
 
 Perilaku WebView2 (fokus, shortcut, resize/DPI, airspace panel,
-favicon, runtime LTSC, login persisten) **tidak bisa dites dari
-Linux** — hanya terkompilasi. Setiap milestone wajib disertai
+favicon, runtime LTSC, login persisten) dan self-replace/relaunch
+updater **tidak bisa dites dari Linux** — hanya terkompilasi. Setiap milestone wajib disertai
 checklist tes sekali jalan untuk laptop pemilik, dan jangan klaim
 fitur Windows bekerja sebelum pemilik mengonfirmasi di perangkatnya.

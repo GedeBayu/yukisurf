@@ -3,7 +3,7 @@
 Satu milestone = satu modul selesai. Fitur tertunda ditulis eksplisit
 dan ditutup sebelum pindah modul berikutnya; jangan melompat.
 
-## Milestone 1 — Fondasi (sekarang)
+## Milestone 1 — Fondasi (selesai)
 
 - [x] Shell egui Yukino Glass, toolbar ringkas: tab strip,
       back/forward/reload-stop, address bar, tab baru, pengaturan
@@ -22,7 +22,24 @@ dan ditutup sebelum pindah modul berikutnya; jangan melompat.
 - [x] Izin situs ditolak bawaan + dicatat; unduhan dasar ke folder
       Downloads + dicatat di log
 
-## Milestone 2 — Adblock inti + updater
+## Milestone 1.1 — Updater dalam aplikasi (selesai)
+
+- [x] Bagian Pembaruan di Pengaturan: update cukup dua klik —
+      "Periksa pembaruan", lalu "Unduh dan pasang" (hanya aktif
+      bila ada versi lebih baru); versi saat ini hanya tampil di
+      bagian ini
+- [x] Cek GitHub Releases termasuk prerelease: jalur API +
+      fallback Atom feed anti rate limit 403, hasil cek di-cache
+      1 menit, cek otomatis saat dibuka (bawaan menyala, bisa
+      dimatikan, tersimpan persisten)
+- [x] Catatan rilis tampil terbaca (collapsible), progres unduhan,
+      verifikasi SHA-256 sebelum pasang, self-replace + buka ulang,
+      sesi/pengaturan tetap utuh; tidak ada update diam-diam
+- [x] Log pembaruan live tiap tahap (memeriksa, ditemukan/tidak,
+      unduhan, verifikasi, pemasangan, kegagalan + sebab), bisa
+      disalin/dibersihkan, juga masuk log diagnostik utama
+
+## Milestone 2 — Adblock inti (berikutnya)
 
 - [ ] Mesin adblock-rust (Brave): network blocking lewat
       WebResourceRequested + cosmetic filtering
@@ -32,8 +49,6 @@ dan ditutup sebelum pindah modul berikutnya; jangan melompat.
       GPL/CC BY-SA; halaman atribusi lisensi di pengaturan
 - [ ] Penghitung iklan diblokir, toggle per situs, log request
       yang diblokir (live)
-- [ ] Updater dalam aplikasi dari GitHub Releases (dengan fallback
-      feed/cache agar tahan rate limit API) + log salin/bersihkan
 
 ## Milestone 3 — Adblock lanjut
 

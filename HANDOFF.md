@@ -58,6 +58,14 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   worker thread dengan `UpdateEvent` ke shell. `CURRENT_VERSION`
   naik bersamaan tag rilis; nomor versi hanya tampil di bagian
   Pembaruan. Tidak ada update diam-diam.
+- `src/adblock.rs` — adblock inti (milestone 2): definisi 8 daftar
+  filter + URL sumber resmi, unduhan worker thread ke
+  `filters/` + `metadata.json`, validasi unduhan (bukan HTML,
+  tidak terpotong: content-length + baris terakhir utuh), cache
+  kompilasi `engine.dat`/`engine.key` (hash isi daftar; batal
+  sendiri bila daftar berubah), `AdblockShared` (mesin, toggle
+  global, whitelist host, URL dokumen per tab) yang dipakai shell
+  dan handler WebView2.
 - `src/theme.rs` — palet Yukino Glass + snowflake gambar manual.
 - `tools/make_icon.py` — ikon programatis (navy, Y ice-blue,
   snowflake) ke `assets/yukisurf.png` + `.ico` multi-ukuran;
@@ -90,15 +98,61 @@ Detail WebView2 yang penting:
 - Favicon lewat `ICoreWebView2_15::GetFavicon` (PNG) saat
   `FaviconChanged`; sebelum ada favicon, tab menampilkan inisial.
 
-## Adblock (milestone 2–3) — catatan lisensi
+## Adblock (milestone 2 selesai; lanjut milestone 3)
 
-Filter list **diunduh dari sumbernya saat pertama jalan dan saat
-update**, tidak dibundel di repo maupun rilis: uBlock filters GPL-3.0,
-EasyList/EasyPrivacy GPL-3.0 atau CC BY-SA 3.0. Sediakan halaman
-atribusi lisensi. Mesinnya `adblock` (adblock-rust dari Brave,
-MPL-2.0): network blocking + cosmetic filtering + scriptlet +
-sintaks uBlock Origin. Jujur soal batas: iklan first-party
-(YouTube dsb.) perang kucing-tikus, tidak ada jaminan 100%.
+Mesin `adblock` 0.14 (adblock-rust Brave, MPL-2.0) tanpa feature
+`single-thread` agar Engine Send+Sync (dikompilasi worker, dipakai
+handler UI). Network blocking di `WebResourceRequested` semua tab
+(filter `*` konteks ALL): konteks WebView2 dipetakan ke tipe
+adblock-rust, fetch → xmlhttprequest (seperti uBO), source URL =
+URL dokumen tab (dilacak dari NavigationStarting/SourceChanged).
+Exception @@, $third-party, $domain, $important dihormati mesin;
+$removeparam diterapkan lewat SetUri. **Dokumen utama tidak pernah
+diblokir** (keputusan milestone 2: navigasi pengguna selalu jalan;
+$document main-frame tidak ditegakkan, $generichide tetap bekerja
+lewat kosmetik). Request terblokir dijawab respons kosong sesuai
+tipe: script/style kosong, gambar GIF 1x1 transparan, subdocument
+HTML kosong, sisanya 204. Redirect resource ($redirect) belum
+dilayani (butuh resource scriptlet milestone 3); request-nya tetap
+diblokir kosong.
+
+Cosmetic: CSS spesifik situs disuntik dua jalur — script
+`AddScriptToExecuteOnDocumentCreated` dipasang di
+NavigationStarting (dijaga cek host di dalam script, script lama
+dicabut, MutationObserver memasang ulang style bila SPA
+membuangnya) dan `ExecuteScript` di NavigationCompleted/
+SourceChanged sebagai jaminan + rute SPA. Selector generik:
+class/id halaman dikumpulkan sekali per navigasi (dibatasi
+2000+2000) lalu `hidden_class_id_selectors`, kecuali $generichide.
+Filter prosedural yang bisa jadi CSS murni ikut dipakai;
+`injected_script`/scriptlet diabaikan sampai milestone 3. Situs
+dengan ribuan selector spesifik (mis. detik.com ±5 ribu) berarti
+script kosmetik besar; pantau di perangkat pemilik.
+
+Filter list **diunduh dari sumbernya saat pertama jalan**, tidak
+dibundel di repo maupun rilis (uBlock GPL-3.0, EasyList/EasyPrivacy
+GPL-3.0/CC BY-SA 3.0, Fanboy CC BY 3.0, ABPindo GPL-3.0); atribusi
+di Pengaturan > Adblock. Daftar: uBlock filters/privacy/badware/
+quick-fixes (ublockorigin.github.io/uAssets), EasyList,
+EasyPrivacy (easylist.to), Fanboy Annoyance termasuk anti-cookie
+(secure.fanboy.co.nz), ABPindo (raw.githubusercontent.com).
+Pembaruan manual lewat tombol; auto-update terjadwal milestone 3.
+Gagal unduh: salinan lama dipakai bila ada (status "salinan
+lama"), kalau tidak ada sama sekali browser jalan tanpa adblock
+dan kegagalan tampil di Pengaturan + log, ada tombol coba lagi.
+
+UI: perisai + penghitung per dokumen di toolbar (reset tiap
+NavigationStarting), panel per situs (toggle whitelist host
+persisten di config `adblock_whitelist`, cocok subdomain/induk,
+berlaku setelah muat ulang), toggle global `adblock_enabled`,
+log diblokir 300 baris terakhir (collapsible `blocked_log_open`
+diingat, salin/bersihkan; log utama hanya ringkasan per halaman
+agar berkas tidak banjir). Config lama terbaca via default serde.
+
+Jujur soal batas: iklan first-party (Spotify/YouTube) perang
+kucing-tikus, tidak ada jaminan 100%. Spotify/YouTube/YouTube
+Music/GitHub/Discord web tidak boleh rusak: tidak ada aturan
+kustom agresif, exception daftar dihormati.
 
 ## Mode Beku (milestone 4) — spesifikasi terkunci
 
@@ -139,7 +193,10 @@ unduh manual hanya untuk memasang 1.1 pertama kali.
 ## Batas verifikasi
 
 Perilaku WebView2 (fokus, shortcut, resize/DPI, airspace panel,
-favicon, runtime LTSC, login persisten) dan self-replace/relaunch
-updater **tidak bisa dites dari Linux** — hanya terkompilasi. Setiap milestone wajib disertai
+favicon, runtime LTSC, login persisten), self-replace/relaunch
+updater, dan adblock WebView2 asli (WebResourceRequested, injeksi
+CSS document-created, SPA) **tidak bisa dites dari Linux** — hanya
+terkompilasi. Mesin adblock-nya sendiri teruji di Linux dengan
+daftar sungguhan (lihat laporan milestone 2). Setiap milestone wajib disertai
 checklist tes sekali jalan untuk laptop pemilik, dan jangan klaim
 fitur Windows bekerja sebelum pemilik mengonfirmasi di perangkatnya.

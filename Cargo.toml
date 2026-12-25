@@ -15,6 +15,10 @@ raw-window-handle = "0.6"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 sha2 = "0.10"
+# Mesin adblock Brave (MPL-2.0). Tanpa feature "single-thread" agar
+# Engine Send+Sync: dikompilasi di worker thread, dipakai handler
+# WebView2 di thread UI.
+adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 
 [target.'cfg(unix)'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["x11"] }

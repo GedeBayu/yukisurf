@@ -39,16 +39,26 @@ dan ditutup sebelum pindah modul berikutnya; jangan melompat.
       unduhan, verifikasi, pemasangan, kegagalan + sebab), bisa
       disalin/dibersihkan, juga masuk log diagnostik utama
 
-## Milestone 2 — Adblock inti (berikutnya)
+## Milestone 2 — Adblock inti (selesai)
 
-- [ ] Mesin adblock-rust (Brave): network blocking lewat
-      WebResourceRequested + cosmetic filtering
-- [ ] Filter list diunduh dari sumbernya saat pertama jalan
-      (uBlock Origin, EasyList, EasyPrivacy, anti-cookie, daftar
-      Indonesia) — TIDAK dibundel di repo/rilis karena lisensinya
-      GPL/CC BY-SA; halaman atribusi lisensi di pengaturan
-- [ ] Penghitung iklan diblokir, toggle per situs, log request
-      yang diblokir (live)
+- [x] Mesin adblock-rust (Brave): network blocking lewat
+      WebResourceRequested (exception @@, $third-party, $domain,
+      tipe request, $removeparam; dokumen utama tidak pernah
+      diblokir) + cosmetic filtering (selector spesifik situs
+      sejak document-created, selector generik dari class/id
+      halaman, tahan SPA)
+- [x] Filter list diunduh dari sumbernya saat pertama jalan
+      (uBlock filters/privacy/badware/quick-fixes, EasyList,
+      EasyPrivacy, Fanboy Annoyance termasuk anti-cookie, ABPindo)
+      ke folder data filters/ + metadata — TIDAK dibundel di
+      repo/rilis karena lisensinya GPL/CC BY-SA/CC BY; atribusi
+      lisensi di Pengaturan; status per daftar + tombol perbarui
+      manual; cache kompilasi mesin agar start cepat; gagal unduh
+      tercatat dan browser tetap jalan
+- [x] Perisai + penghitung diblokir per halaman di toolbar, panel
+      per situs dengan toggle whitelist persisten, toggle global,
+      log request diblokir live (300 baris terakhir, salin/
+      bersihkan, collapsible state diingat)
 
 ## Milestone 3 — Adblock lanjut
 

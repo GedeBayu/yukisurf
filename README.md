@@ -11,14 +11,17 @@ Edge/Chrome dan update keamanan mesinnya diurus Microsoft.
 
 ## Status
 
-Milestone 1.1 — fondasi milestone 1 (shell, multi-tab, navigasi,
-session restore, pengaturan tersimpan, log diagnostik live, cek
-komponen web) plus updater dalam aplikasi: update cukup dua klik di
-Pengaturan > Pembaruan ("Periksa pembaruan", lalu "Unduh dan
-pasang"), lengkap catatan rilis dan log pembaruan, terverifikasi
-SHA-256, tanpa unduh manual dari GitHub lagi. Adblock dan Mode Beku
-menyusul di milestone berikutnya; lihat [ROADMAP.md](ROADMAP.md)
-untuk urutan dan daftar tertundanya.
+Milestone 2 — fondasi (shell, multi-tab, navigasi, session restore,
+pengaturan tersimpan, log diagnostik live, cek komponen web),
+updater dua klik di Pengaturan > Pembaruan, dan adblock inti:
+mesin adblock-rust (Brave) dengan network blocking + cosmetic
+filtering, delapan daftar filter yang diunduh dari sumber resminya
+saat pertama jalan (uBlock, EasyList, EasyPrivacy, Fanboy
+Annoyance/anti-cookie, ABPindo), perisai + penghitung diblokir di
+toolbar, toggle per situs, dan log request diblokir. Iklan
+first-party (Spotify/YouTube) tetap kucing-kucingan, tanpa jaminan
+100%. Mode Beku menyusul di milestone 4; lihat
+[ROADMAP.md](ROADMAP.md) untuk urutan dan daftar tertundanya.
 
 ## Menjalankan
 
@@ -31,8 +34,8 @@ menampilkan halaman bantuan dengan tombol unduh resminya dan tidak
 menginstal apa pun otomatis. Binary belum ditandatangani kode, jadi
 Windows SmartScreen mungkin memberi peringatan.
 
-Data pengguna (pengaturan, sesi tab, profil, log) tersimpan di
-`%LOCALAPPDATA%\YukiSurf\`.
+Data pengguna (pengaturan, sesi tab, profil, log, daftar filter)
+tersimpan di `%LOCALAPPDATA%\YukiSurf\`.
 
 ## Membangun dari sumber
 
@@ -49,6 +52,7 @@ Cross-compile dari Linux memakai `cargo-xwin`
 ## Lisensi
 
 Unlicense — bebas dipakai, diubah, dan disebarluaskan tanpa syarat.
-Komponen pihak ketiga (mesin WebView2, dan nanti filter list adblock
-yang diunduh dari sumbernya saat pertama jalan) tetap tunduk pada
-lisensi masing-masing.
+Komponen pihak ketiga tetap tunduk pada lisensi masing-masing:
+mesin WebView2 (Microsoft), adblock-rust (MPL-2.0), dan daftar
+filter yang diunduh dari sumbernya saat pertama jalan (GPL-3.0 /
+CC BY-SA / CC BY; atribusi lengkap di Pengaturan > Adblock).

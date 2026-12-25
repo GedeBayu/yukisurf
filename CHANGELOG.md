@@ -1,5 +1,35 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.2 — Adblock inti
+
+- Mesin adblock-rust (yang dipakai Brave): request iklan/tracker
+  diblokir sebelum dimuat, aturan pengecualian dan opsi
+  $third-party/$domain/tipe dihormati, parameter pelacak dibuang
+  ($removeparam). Dokumen utama yang kamu buka tidak pernah
+  diblokir.
+- Cosmetic filtering: elemen iklan disembunyikan lewat CSS sejak
+  dokumen dibuat, termasuk selector generik untuk class/id yang
+  ada di halaman; tetap bekerja di situs SPA.
+- Delapan daftar filter (uBlock filters/privacy/badware/quick
+  fixes, EasyList, EasyPrivacy, Fanboy Annoyance termasuk
+  anti-cookie, ABPindo Indonesia) diunduh dari sumber resminya
+  saat pertama jalan ke folder data, tidak dibundel karena
+  lisensinya. Status per daftar, jumlah aturan, dan tombol
+  "Perbarui daftar filter" ada di Pengaturan > Adblock, lengkap
+  atribusi lisensinya. Gagal unduh tercatat jelas dan browser
+  tetap jalan; salinan lama tetap dipakai bila ada.
+- Perisai di toolbar menunjukkan jumlah request diblokir di
+  halaman ini; klik untuk status situs dan toggle adblock per
+  situs (whitelist tersimpan, berlaku setelah muat ulang).
+  Toggle global dan log request diblokir live (bisa disalin/
+  dibersihkan) ada di Pengaturan.
+- Jujur soal batas: iklan first-party seperti Spotify/YouTube
+  adalah kucing-kucingan, tanpa jaminan 100%. Scriptlet,
+  element picker, dan aturan kustom menyusul di milestone 3.
+
+Update dari milestone 1.1 cukup dua klik di Pengaturan >
+Pembaruan. Lihat ROADMAP.md.
+
 ## v0.1.0-milestone.1.1 — Updater dalam aplikasi
 
 - Bagian Pembaruan di Pengaturan: update cukup dua klik —

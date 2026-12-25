@@ -1,0 +1,345 @@
+//! Penyimpanan lokal YukiSurf: config.json, session.json, log, profil.
+//!
+//! Aturan: tulis atomik (tmp + rename), pengaturan/sesi tidak pernah
+//! direset diam-diam. Berkas rusak dicadangkan ke `*.corrupt.bak`
+//! (atau `*.corrupt-2.bak` dst.) dan kejadian itu dicatat ke log.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::address::SearchEngine;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub search_engine: SearchEngine,
+    /// Panel log terbuka/tertutup (diingat antar sesi).
+    pub log_open: bool,
+    /// Pulihkan tab dari sesi sebelumnya saat dibuka.
+    pub restore_session: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            search_engine: SearchEngine::DuckDuckGo,
+            log_open: false,
+            restore_session: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionTab {
+    pub url: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub tabs: Vec<SessionTab>,
+    pub active: usize,
+}
+
+/// Folder data pengguna: %LOCALAPPDATA%\YukiSurf di Windows,
+/// ~/.local/share/YukiSurf di Linux (untuk pengembangan/tes).
+pub fn data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            if !local.trim().is_empty() {
+                return PathBuf::from(local).join("YukiSurf");
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home).join(".local/share/YukiSurf");
+            }
+        }
+    }
+    // Cadangan terakhir: di samping exe, lalu folder temp.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join("YukiSurf-data");
+        }
+    }
+    std::env::temp_dir().join("YukiSurf")
+}
+
+pub struct Store {
+    pub dir: PathBuf,
+    log_file: Option<fs::File>,
+}
+
+impl Store {
+    pub fn open() -> (Store, Vec<String>) {
+        let dir = data_dir();
+        let mut notes = Vec::new();
+        if let Err(e) = fs::create_dir_all(dir.join("profile")) {
+            notes.push(format!("Gagal membuat folder data {}: {e}", dir.display()));
+        }
+        let log_file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("yukisurf.log"))
+            .map_err(|e| notes.push(format!("Gagal membuka berkas log: {e}")))
+            .ok();
+        (Store { dir, log_file }, notes)
+    }
+
+    pub fn profile_dir(&self) -> PathBuf {
+        self.dir.join("profile")
+    }
+
+    pub fn append_log(&mut self, line: &str) {
+        if let Some(file) = self.log_file.as_mut() {
+            let _ = writeln!(file, "{line}");
+            let _ = file.flush();
+        }
+    }
+
+    pub fn load_config(&self) -> (Config, Vec<String>) {
+        load_json(&self.dir.join("config.json"))
+    }
+
+    pub fn save_config(&self, config: &Config) -> Result<(), String> {
+        save_json(&self.dir.join("config.json"), config)
+    }
+
+    pub fn load_session(&self) -> (Session, Vec<String>) {
+        load_json(&self.dir.join("session.json"))
+    }
+
+    pub fn save_session(&self, session: &Session) -> Result<(), String> {
+        save_json(&self.dir.join("session.json"), session)
+    }
+}
+
+fn load_json<T>(path: &Path) -> (T, Vec<String>)
+where
+    T: Default + for<'de> Deserialize<'de>,
+{
+    let mut notes = Vec::new();
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (T::default(), notes),
+        Err(e) => {
+            notes.push(format!("Gagal membaca {}: {e}", path.display()));
+            return (T::default(), notes);
+        }
+    };
+    match serde_json::from_str::<T>(&text) {
+        Ok(value) => (value, notes),
+        Err(e) => {
+            // Jangan reset diam-diam: cadangkan berkas rusak dulu.
+            let backup = backup_path(path);
+            match fs::rename(path, &backup) {
+                Ok(()) => notes.push(format!(
+                    "Berkas {} rusak ({e}); dicadangkan ke {} dan nilai bawaan dipakai.",
+                    path.display(),
+                    backup.display()
+                )),
+                Err(rename_err) => notes.push(format!(
+                    "Berkas {} rusak ({e}) dan gagal dicadangkan ({rename_err}); nilai bawaan dipakai.",
+                    path.display()
+                )),
+            }
+            (T::default(), notes)
+        }
+    }
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "data".to_string());
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let first = dir.join(format!("{stem}.corrupt.bak"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..100 {
+        let candidate = dir.join(format!("{stem}.corrupt-{n}.bak"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    first
+}
+
+fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    write_atomic(path, text.as_bytes())
+}
+
+/// Tulis atomik: tulis ke berkas sementara di folder yang sama,
+/// fsync, lalu rename menimpa tujuan.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir).map_err(|e| format!("gagal membuat {}: {e}", dir.display()))?;
+    let tmp = dir.join(format!(
+        ".{}.tmp",
+        path.file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "data".to_string())
+    ));
+    {
+        let mut file =
+            fs::File::create(&tmp).map_err(|e| format!("gagal menulis {}: {e}", tmp.display()))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("gagal menulis {}: {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("gagal fsync {}: {e}", tmp.display()))?;
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("gagal mengganti {}: {e}", path.display())
+    })
+}
+
+/// Stempel waktu lokal "YYYY-MM-DD HH:MM:SS" untuk log.
+/// Windows memakai GetLocalTime; platform lain UTC dari SystemTime.
+pub fn timestamp() -> String {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+        let t = unsafe { GetLocalTime() };
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let (y, mo, d, h, mi, s) = unix_to_civil(secs);
+        format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+    }
+}
+
+#[cfg(not(windows))]
+fn unix_to_civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let (h, mi, s) = (
+        (tod / 3600) as u32,
+        ((tod % 3600) / 60) as u32,
+        (tod % 60) as u32,
+    );
+    // Algoritma civil-from-days (Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = if mo <= 2 { y + 1 } else { y };
+    (y, mo, d, h, mi, s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yukisurf-test-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn config_roundtrip() {
+        let dir = temp_dir("config");
+        let path = dir.join("config.json");
+        let config = Config {
+            search_engine: SearchEngine::Google,
+            log_open: true,
+            restore_session: false,
+        };
+        save_json(&path, &config).unwrap();
+        let (loaded, notes): (Config, _) = load_json(&path);
+        assert!(notes.is_empty());
+        assert_eq!(loaded.search_engine, SearchEngine::Google);
+        assert!(loaded.log_open);
+        assert!(!loaded.restore_session);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_missing_fields_use_defaults() {
+        // Berkas lama tanpa field baru tidak boleh mereset field lain.
+        let dir = temp_dir("config-old");
+        let path = dir.join("config.json");
+        fs::write(&path, r#"{"search_engine":"bing"}"#).unwrap();
+        let (loaded, notes): (Config, _) = load_json(&path);
+        assert!(notes.is_empty());
+        assert_eq!(loaded.search_engine, SearchEngine::Bing);
+        assert!(loaded.restore_session);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_roundtrip() {
+        let dir = temp_dir("session");
+        let path = dir.join("session.json");
+        let session = Session {
+            tabs: vec![
+                SessionTab {
+                    url: "https://youtube.com".into(),
+                    title: "YouTube".into(),
+                },
+                SessionTab {
+                    url: String::new(),
+                    title: "Tab baru".into(),
+                },
+            ],
+            active: 1,
+        };
+        save_json(&path, &session).unwrap();
+        let (loaded, notes): (Session, _) = load_json(&path);
+        assert!(notes.is_empty());
+        assert_eq!(loaded.tabs.len(), 2);
+        assert_eq!(loaded.tabs[0].url, "https://youtube.com");
+        assert_eq!(loaded.active, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_file_is_backed_up_not_silently_reset() {
+        let dir = temp_dir("corrupt");
+        let path = dir.join("config.json");
+        fs::write(&path, "{ini bukan json").unwrap();
+        let (loaded, notes): (Config, _) = load_json(&path);
+        assert_eq!(loaded.search_engine, SearchEngine::DuckDuckGo);
+        assert_eq!(notes.len(), 1);
+        assert!(dir.join("config.corrupt.bak").exists());
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing() {
+        let dir = temp_dir("atomic");
+        let path = dir.join("data.json");
+        write_atomic(&path, b"satu").unwrap();
+        write_atomic(&path, b"dua").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "dua");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

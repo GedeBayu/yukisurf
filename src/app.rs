@@ -230,6 +230,34 @@ impl YukiSurfApp {
         push_capped(&mut self.update_log, line, 300);
     }
 
+    /// Tombol "Salin log": jalur utama clipboard native Windows
+    /// (bisa melaporkan gagal), cadangan `copy_text` egui. Hasilnya
+    /// selalu tercatat, tidak diam-diam.
+    fn copy_log(&mut self, ctx: &egui::Context, label: &str, text: String, also_update: bool) {
+        let lines = if text.is_empty() {
+            0
+        } else {
+            text.matches('\n').count() + 1
+        };
+        let message = if crate::clipboard::copy_text(&text) {
+            format!("{label} disalin ke clipboard ({lines} baris).")
+        } else if cfg!(windows) {
+            ctx.copy_text(text);
+            format!(
+                "Gagal menyalin {label} lewat clipboard Windows; \
+                 dicoba jalur cadangan aplikasi ({lines} baris)."
+            )
+        } else {
+            ctx.copy_text(text);
+            format!("{label} disalin ke clipboard ({lines} baris).")
+        };
+        if also_update {
+            self.update_log_line(message);
+        } else {
+            self.log_line(message);
+        }
+    }
+
     /// Klik pertama: periksa pembaruan di worker thread. Hasil cek
     /// yang masih segar (<1 menit) dipakai ulang dari cache supaya
     /// klik beruntun tidak membakar kuota API GitHub.
@@ -1100,6 +1128,11 @@ impl YukiSurfApp {
                     .hint_text("Cari atau ketik alamat")
                     .align(egui::Align2::LEFT_CENTER),
             );
+            if let Some(failure) =
+                address_context_menu(&response, &mut self.address_text, self.address_id)
+            {
+                self.log_line(failure);
+            }
             if self.focus_address && !is_new_tab {
                 response.request_focus();
                 select_all_address(ui.ctx(), self.address_id, &self.address_text);
@@ -1141,6 +1174,11 @@ impl YukiSurfApp {
                     ))
                     .align(egui::Align2::LEFT_CENTER),
             );
+            if let Some(failure) =
+                address_context_menu(&response, &mut self.address_text, self.new_tab_address_id)
+            {
+                self.log_line(failure);
+            }
             if self.focus_address {
                 response.request_focus();
                 select_all_address(ui.ctx(), self.new_tab_address_id, &self.address_text);
@@ -1485,6 +1523,7 @@ impl YukiSurfApp {
             );
             ui.add_space(8.0);
             // Log request diblokir: collapsible, state diingat.
+            let mut copy_blocked_log = false;
             ui.horizontal(|ui| {
                 let label = if self.config.blocked_log_open {
                     "–  Log request diblokir"
@@ -1507,10 +1546,14 @@ impl YukiSurfApp {
                         self.blocked_log.clear();
                     }
                     if ui.button("Salin log").clicked() {
-                        ui.ctx().copy_text(self.blocked_log.join("\n"));
+                        copy_blocked_log = true;
                     }
                 });
             });
+            if copy_blocked_log {
+                let text = self.blocked_log.join("\n");
+                self.copy_log(ui.ctx(), "Log request diblokir", text, false);
+            }
             if self.config.blocked_log_open {
                 ui.label(
                     egui::RichText::new("300 baris terakhir; yang lebih lama dibuang.")
@@ -1702,6 +1745,7 @@ impl YukiSurfApp {
                 .color(theme::TEXT_DIM),
             );
             ui.add_space(8.0);
+            let mut copy_update_log = false;
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Log pembaruan").strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1710,10 +1754,14 @@ impl YukiSurfApp {
                         self.update_log_line("Log pembaruan dibersihkan.".to_string());
                     }
                     if ui.button("Salin log").clicked() {
-                        ui.ctx().copy_text(self.update_log.join("\n"));
+                        copy_update_log = true;
                     }
                 });
             });
+            if copy_update_log {
+                let text = self.update_log.join("\n");
+                self.copy_log(ui.ctx(), "Log pembaruan", text, true);
+            }
             egui::ScrollArea::vertical()
                 .id_salt("update-log-scroll")
                 .max_height(170.0)
@@ -1794,6 +1842,7 @@ impl YukiSurfApp {
     }
 
     fn log_panel(&mut self, ui: &mut egui::Ui) {
+        let mut copy_diagnostic_log = false;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Log diagnostik").strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1806,10 +1855,14 @@ impl YukiSurfApp {
                     self.log_line("Log dibersihkan dari panel (berkas log tetap ada).".into());
                 }
                 if ui.button("Salin log").clicked() {
-                    ui.ctx().copy_text(self.log.join("\n"));
+                    copy_diagnostic_log = true;
                 }
             });
         });
+        if copy_diagnostic_log {
+            let text = self.log.join("\n");
+            self.copy_log(ui.ctx(), "Log diagnostik", text, false);
+        }
         egui::ScrollArea::vertical()
             .id_salt("log-scroll")
             .stick_to_bottom(true)
@@ -2164,6 +2217,110 @@ fn push_capped(lines: &mut Vec<String>, line: String, cap: usize) {
     if lines.len() > cap {
         let excess = lines.len() - cap;
         lines.drain(..excess);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AddressMenuAction {
+    Paste,
+    Copy,
+    Cut,
+    SelectAll,
+}
+
+/// Menu klik-kanan address bar ala browser: Tempel, Salin, Potong,
+/// Pilih semua. Mengembalikan pesan kegagalan untuk dicatat di log
+/// (mis. clipboard kosong/bukan teks saat Tempel).
+fn address_context_menu(
+    response: &egui::Response,
+    text: &mut String,
+    id: egui::Id,
+) -> Option<String> {
+    let ctx = &response.ctx;
+    let (start, end) = egui::TextEdit::load_state(ctx, id)
+        .and_then(|state| state.cursor.char_range())
+        .map(|range| (range.primary.index.0, range.secondary.index.0))
+        .unwrap_or_else(|| {
+            let len = text.chars().count();
+            (len, len)
+        });
+    let has_selection = start != end;
+    let mut action = None;
+    response.context_menu(|ui| {
+        ui.set_min_width(170.0);
+        if ui.button("Tempel").clicked() {
+            action = Some(AddressMenuAction::Paste);
+            ui.close();
+        }
+        if ui
+            .add_enabled(has_selection, egui::Button::new("Salin"))
+            .clicked()
+        {
+            action = Some(AddressMenuAction::Copy);
+            ui.close();
+        }
+        if ui
+            .add_enabled(has_selection, egui::Button::new("Potong"))
+            .clicked()
+        {
+            action = Some(AddressMenuAction::Cut);
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(!text.is_empty(), egui::Button::new("Pilih semua"))
+            .clicked()
+        {
+            action = Some(AddressMenuAction::SelectAll);
+            ui.close();
+        }
+    });
+    let action = action?;
+    response.request_focus();
+    let set_cursor = |cursor: usize| {
+        if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(cursor),
+                )));
+            egui::TextEdit::store_state(ctx, id, state);
+        }
+    };
+    match action {
+        AddressMenuAction::Paste => match crate::clipboard::read_text() {
+            Some(raw) => {
+                let clean = crate::clipboard::sanitize_paste(&raw);
+                let (new_text, cursor) = crate::clipboard::apply_edit(text, start, end, &clean);
+                *text = new_text;
+                set_cursor(cursor);
+                None
+            }
+            None => Some(
+                "Tempel dari menu klik-kanan gagal: clipboard kosong atau bukan teks.".to_string(),
+            ),
+        },
+        AddressMenuAction::Copy => {
+            let selected = crate::clipboard::selection_text(text, start, end);
+            if !crate::clipboard::copy_text(&selected) {
+                ctx.copy_text(selected);
+            }
+            None
+        }
+        AddressMenuAction::Cut => {
+            let selected = crate::clipboard::selection_text(text, start, end);
+            if !crate::clipboard::copy_text(&selected) {
+                ctx.copy_text(selected);
+            }
+            let (new_text, cursor) = crate::clipboard::apply_edit(text, start, end, "");
+            *text = new_text;
+            set_cursor(cursor);
+            None
+        }
+        AddressMenuAction::SelectAll => {
+            select_all_address(ctx, id, text);
+            None
+        }
     }
 }
 

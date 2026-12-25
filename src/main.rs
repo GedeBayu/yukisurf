@@ -4,6 +4,7 @@
 mod adblock;
 mod address;
 mod app;
+mod clipboard;
 mod store;
 mod theme;
 mod updater;

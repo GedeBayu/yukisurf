@@ -1,5 +1,25 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.2.1 — Perbaikan copy-paste
+
+- Bug: copy-paste di address bar tidak bisa (harus mencari lewat
+  kolom pencarian situs), dan tombol "Salin log" tidak benar-benar
+  menyalin. Akar masalah: eframe dibangun tanpa feature
+  `clipboard`, sehingga hanya clipboard internal aplikasi yang
+  bekerja — tempelan dari aplikasi lain kosong dan salinan tidak
+  pernah sampai ke clipboard Windows.
+- Perbaikan: feature `clipboard` diaktifkan (Ctrl+V/Ctrl+C/Ctrl+X/
+  Ctrl+A berfungsi di address bar dan kolom pencarian tab baru,
+  tempelan mengganti seleksi dan kursor berhenti di akhir
+  tempelan); tombol "Salin log" (diagnostik, pembaruan, request
+  diblokir) memakai clipboard native Windows dengan jalur
+  cadangan, dan sukses/gagalnya tercatat di log.
+- Menu klik-kanan di address bar: Tempel, Salin, Potong, Pilih
+  semua.
+
+Update dari milestone 2 cukup dua klik di Pengaturan >
+Pembaruan. Lihat ROADMAP.md.
+
 ## v0.1.0-milestone.2 — Adblock inti
 
 - Mesin adblock-rust (yang dipakai Brave): request iklan/tracker

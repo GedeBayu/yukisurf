@@ -66,6 +66,16 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   sendiri bila daftar berubah), `AdblockShared` (mesin, toggle
   global, whitelist host, URL dokumen per tab) yang dipakai shell
   dan handler WebView2.
+- `src/clipboard.rs` — clipboard native Windows (salin/baca
+  `CF_UNICODETEXT`, pola FerraTune) + logika tempel murni
+  (sanitasi baris baru, ganti seleksi, kursor di akhir tempelan)
+  untuk menu klik-kanan address bar. **PENTING**: feature
+  `clipboard` eframe di Cargo.toml jangan dimatikan — tanpa itu
+  egui-winit hanya memakai clipboard internal aplikasi, Ctrl+V
+  dari aplikasi lain kosong dan `copy_text` tidak sampai ke
+  clipboard Windows (bug yang dilaporkan pengguna di milestone
+  2, diperbaiki 2.1). Tombol "Salin log" memakai jalur native
+  ini + cadangan `copy_text`, sukses/gagal tercatat di log.
 - `src/theme.rs` — palet Yukino Glass + snowflake gambar manual.
 - `tools/make_icon.py` — ikon programatis (navy, Y ice-blue,
   snowflake) ke `assets/yukisurf.png` + `.ico` multi-ukuran;

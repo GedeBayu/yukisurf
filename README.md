@@ -11,8 +11,9 @@ Edge/Chrome dan update keamanan mesinnya diurus Microsoft.
 
 ## Status
 
-Milestone 2 — fondasi (shell, multi-tab, navigasi, session restore,
-pengaturan tersimpan, log diagnostik live, cek komponen web),
+Milestone 2.1 — fondasi (shell, multi-tab, navigasi, session restore,
+pengaturan tersimpan, log diagnostik live, cek komponen web,
+copy-paste address bar + menu klik-kanan),
 updater dua klik di Pengaturan > Pembaruan, dan adblock inti:
 mesin adblock-rust (Brave) dengan network blocking + cosmetic
 filtering, delapan daftar filter yang diunduh dari sumber resminya

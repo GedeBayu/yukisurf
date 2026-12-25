@@ -60,6 +60,16 @@ dan ditutup sebelum pindah modul berikutnya; jangan melompat.
       log request diblokir live (300 baris terakhir, salin/
       bersihkan, collapsible state diingat)
 
+## Milestone 2.1 — Perbaikan copy-paste (selesai)
+
+- [x] Bug copy-paste address bar + tombol "Salin log" tidak
+      menyalin: akar masalah feature `clipboard` eframe mati
+      (hanya clipboard internal aplikasi). Feature diaktifkan;
+      Ctrl+V/C/X/A berfungsi di address bar dan kolom tab baru;
+      "Salin log" lewat clipboard native Windows + cadangan,
+      sukses/gagal tercatat di log; menu klik-kanan address bar
+      (Tempel, Salin, Potong, Pilih semua)
+
 ## Milestone 3 — Adblock lanjut
 
 - [ ] Scriptlet injection sejak dokumen dimuat (anti-anti-adblock)

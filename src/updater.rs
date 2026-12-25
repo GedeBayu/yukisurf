@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 /// (lihat docs/RELEASING.md). Hanya tampil di bagian Pembaruan pada
 /// Pengaturan — pengecualian aturan tanpa-nomor-versi Yukino Glass,
 /// sama seperti FerraTune.
-pub const CURRENT_VERSION: &str = "0.1.0-milestone.2.1";
+pub const CURRENT_VERSION: &str = "0.1.0-milestone.3";
 
 const RELEASES_API: &str = "https://api.github.com/repos/GedeBayu/yukisurf/releases?per_page=10";
 const RELEASES_ATOM: &str = "https://github.com/GedeBayu/yukisurf/releases.atom";
@@ -499,6 +499,11 @@ mod tests {
             compare_versions("0.1.0-milestone.2.1", "0.1.0-milestone.2"),
             Ordering::Greater
         );
+        // Updater milestone 2.1 harus menawarkan milestone 3.
+        assert_eq!(
+            compare_versions("0.1.0-milestone.3", "0.1.0-milestone.2.1"),
+            Ordering::Greater
+        );
         assert_eq!(
             compare_versions("0.1.0-milestone.1", "0.1.0-milestone.1.1"),
             Ordering::Less
@@ -525,11 +530,11 @@ mod tests {
         ]
       },
       {
-        "tag_name": "v0.1.0-milestone.3",
-        "name": "YukiSurf v0.1.0-milestone.3 — Adblock inti",
+        "tag_name": "v0.1.0-milestone.4",
+        "name": "YukiSurf v0.1.0-milestone.4 — Adblock inti",
         "body": "Adblock.\n- Network blocking",
         "assets": [
-          {"name": "YukiSurf-v0.1.0-milestone.3-windows-x64.zip", "browser_download_url": "https://example.invalid/2/zip"},
+          {"name": "YukiSurf-v0.1.0-milestone.4-windows-x64.zip", "browser_download_url": "https://example.invalid/2/zip"},
           {"name": "YukiSurf.exe", "browser_download_url": "https://example.invalid/2/YukiSurf.exe"},
           {"name": "YukiSurf.exe.sha256", "browser_download_url": "https://example.invalid/2/YukiSurf.exe.sha256"}
         ]
@@ -547,9 +552,9 @@ mod tests {
         let releases = parse_api_releases(API_FIXTURE.as_bytes()).unwrap();
         assert_eq!(releases.len(), 3);
         // milestone.10 dilewati (tidak ada aset updater), jadi yang
-        // terpilih milestone.3 di atas versi sekarang 2.
+        // terpilih milestone.4 di atas versi sekarang 3.
         let update = newest_update(releases, CURRENT_VERSION).unwrap();
-        assert_eq!(update.version(), "0.1.0-milestone.3");
+        assert_eq!(update.version(), "0.1.0-milestone.4");
         assert_eq!(
             update.exe_asset().unwrap().browser_download_url,
             "https://example.invalid/2/YukiSurf.exe"
@@ -560,15 +565,15 @@ mod tests {
     #[test]
     fn api_fixture_no_update_when_current_is_newest() {
         let releases = parse_api_releases(API_FIXTURE.as_bytes()).unwrap();
-        assert!(newest_update(releases, "0.1.0-milestone.3").is_none());
+        assert!(newest_update(releases, "0.1.0-milestone.4").is_none());
     }
 
     const ATOM_FIXTURE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <entry>
-    <id>tag:github.com,2008:Repository/1/v0.1.0-milestone.3</id>
-    <link type="text/html" href="https://github.com/GedeBayu/yukisurf/releases/tag/v0.1.0-milestone.3"/>
-    <title>YukiSurf v0.1.0-milestone.3 — Adblock inti</title>
+    <id>tag:github.com,2008:Repository/1/v0.1.0-milestone.4</id>
+    <link type="text/html" href="https://github.com/GedeBayu/yukisurf/releases/tag/v0.1.0-milestone.4"/>
+    <title>YukiSurf v0.1.0-milestone.4 — Adblock inti</title>
     <content type="html">&lt;p&gt;Adblock inti.&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Network blocking&lt;/li&gt;&lt;li&gt;Cosmetic filtering&lt;/li&gt;&lt;/ul&gt;</content>
   </entry>
   <entry>
@@ -584,15 +589,15 @@ mod tests {
         let releases = parse_atom(ATOM_FIXTURE);
         assert_eq!(releases.len(), 2);
         let update = newest_update(releases, CURRENT_VERSION).unwrap();
-        assert_eq!(update.version(), "0.1.0-milestone.3");
-        assert_eq!(update.name, "YukiSurf v0.1.0-milestone.3 — Adblock inti");
+        assert_eq!(update.version(), "0.1.0-milestone.4");
+        assert_eq!(update.name, "YukiSurf v0.1.0-milestone.4 — Adblock inti");
         let body = update.body.as_deref().unwrap();
         assert!(body.contains("Adblock inti."));
         assert!(body.contains("- Network blocking"));
         assert!(!body.contains('<'));
         assert_eq!(
             update.exe_asset().unwrap().browser_download_url,
-            "https://github.com/GedeBayu/yukisurf/releases/download/v0.1.0-milestone.3/YukiSurf.exe"
+            "https://github.com/GedeBayu/yukisurf/releases/download/v0.1.0-milestone.4/YukiSurf.exe"
         );
         assert!(update.sha_asset().is_some());
     }
@@ -600,6 +605,6 @@ mod tests {
     #[test]
     fn atom_fixture_no_update_at_current_version() {
         let releases = parse_atom(ATOM_FIXTURE);
-        assert!(newest_update(releases, "0.1.0-milestone.3").is_none());
+        assert!(newest_update(releases, "0.1.0-milestone.4").is_none());
     }
 }

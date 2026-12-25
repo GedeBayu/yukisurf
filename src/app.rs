@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::adblock::{
     host_matches, host_of, AdblockShared, FilterEvent, ListState, ListStatus, LISTS,
+    SCRIPTLET_SOURCES,
 };
 use crate::address::{fallback_title, resolve_input, SearchEngine, NEW_TAB_URL};
 use crate::store::{Config, Session, SessionTab, Store};
@@ -34,6 +35,9 @@ struct Tab {
     blocked_count: u64,
     /// Nilai blocked_count terakhir yang diringkas ke log utama.
     blocked_logged: u64,
+    /// Scriptlet yang disuntik untuk dokumen saat ini (diagnostik
+    /// panel perisai; reset tiap navigasi dokumen utama).
+    scriptlet_names: Vec<String>,
 }
 
 impl Tab {
@@ -55,6 +59,7 @@ impl Tab {
             last_visible: false,
             blocked_count: 0,
             blocked_logged: 0,
+            scriptlet_names: Vec::new(),
         }
     }
 
@@ -161,12 +166,8 @@ impl YukiSurfApp {
             filter_rx: None,
             filter_statuses: LISTS
                 .iter()
-                .map(|def| ListStatus {
-                    id: def.id.to_string(),
-                    state: ListState::Unknown,
-                    rule_count: 0,
-                    updated_at: None,
-                })
+                .chain(SCRIPTLET_SOURCES.iter())
+                .map(ListStatus::unknown)
                 .collect(),
             filter_busy: false,
             filter_error: None,
@@ -434,11 +435,11 @@ impl YukiSurfApp {
                 FilterEvent::Done(result) => {
                     self.filter_busy = false;
                     keep_rx = false;
-                    match result {
-                        Ok((engine, statuses)) => {
+                    match *result {
+                        Ok((engine, statuses, fn_names, scriptlet_count)) => {
                             self.filter_statuses = statuses;
                             self.filter_error = None;
-                            self.adblock.set_engine(engine);
+                            self.adblock.set_engine(engine, fn_names, scriptlet_count);
                             self.log_line(
                                 "Mesin adblock terpasang; muat ulang halaman yang                                  sudah terbuka agar perlindungan penuh berlaku."
                                     .to_string(),
@@ -720,6 +721,7 @@ impl YukiSurfApp {
                         tab.loading = true;
                         tab.blocked_count = 0;
                         tab.blocked_logged = 0;
+                        tab.scriptlet_names.clear();
                         if !url.is_empty() {
                             tab.url = url;
                         }
@@ -812,6 +814,18 @@ impl YukiSurfApp {
                     }
                     self.blocked_total_session += 1;
                     self.blocked_log_line(&source_host, &url, &kind);
+                }
+                WebEvent::Scriptlets { id, host, names } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        tab.scriptlet_names = names.clone();
+                    }
+                    if !names.is_empty() {
+                        self.log_line(format!(
+                            "Scriptlet adblock di {host}: {} diterapkan ({}).",
+                            names.len(),
+                            names.join(", ")
+                        ));
+                    }
                 }
                 WebEvent::Log(message) => self.log_line(message),
             }
@@ -1312,10 +1326,17 @@ impl YukiSurfApp {
     /// Panel kecil perisai: status adblock situs aktif + toggle
     /// per situs (whitelist persisten, berlaku setelah muat ulang).
     fn adblock_panel(&mut self, ui: &mut egui::Ui) {
-        let (host, blocked, is_new_tab) = self
+        let (host, blocked, is_new_tab, scriptlet_names) = self
             .tabs
             .get(self.active)
-            .map(|t| (host_of(&t.url), t.blocked_count, t.is_new_tab()))
+            .map(|t| {
+                (
+                    host_of(&t.url),
+                    t.blocked_count,
+                    t.is_new_tab(),
+                    t.scriptlet_names.clone(),
+                )
+            })
             .unwrap_or_default();
         ui.add_space(14.0);
         ui.horizontal(|ui| {
@@ -1358,6 +1379,30 @@ impl YukiSurfApp {
                         "Mati untuk situs ini (whitelist).".to_string()
                     };
                     ui.label(egui::RichText::new(status).color(theme::TEXT_DIM));
+                    // Status scriptlet halaman ini (milestone 3).
+                    let scriptlet_status = if !self.config.adblock_enabled
+                        || !self.adblock.site_enabled(&host)
+                    {
+                        "Scriptlet: tidak disuntik (adblock mati untuk situs ini)."
+                            .to_string()
+                    } else if self.adblock.scriptlet_count() == 0 {
+                        "Scriptlet: sumber daya belum terunduh/gagal — lihat Pengaturan."
+                            .to_string()
+                    } else if scriptlet_names.is_empty() {
+                        "Scriptlet: aktif, tidak ada yang cocok untuk halaman ini."
+                            .to_string()
+                    } else {
+                        format!(
+                            "Scriptlet: {} diterapkan ({})",
+                            scriptlet_names.len(),
+                            scriptlet_names.join(", ")
+                        )
+                    };
+                    ui.label(
+                        egui::RichText::new(scriptlet_status)
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
                     ui.add_space(6.0);
                     let mut site_on = self.adblock.site_enabled(&host);
                     let toggle_enabled = self.config.adblock_enabled;
@@ -1437,13 +1482,26 @@ impl YukiSurfApp {
             }
             let total_rules: usize = self.filter_statuses.iter().map(|s| s.rule_count).sum();
             let summary = if self.filter_busy {
-                "Menyiapkan daftar filter…".to_string()
+                "Menyiapkan daftar filter dan scriptlet…".to_string()
             } else if self.adblock.has_engine() {
+                let scriptlet = if self.adblock.scriptlet_count() > 0 {
+                    format!(
+                        "Scriptlet aktif: {} sumber daya.",
+                        self.adblock.scriptlet_count()
+                    )
+                } else {
+                    "Scriptlet belum aktif (sumber daya belum terunduh/gagal)."
+                        .to_string()
+                };
                 format!(
-                    "Aktif: {total_rules} aturan dari {} daftar.                      Sesi ini {} request diblokir.",
+                    "Aktif: {total_rules} aturan dari {} daftar. {scriptlet} \
+                     Sesi ini {} request diblokir.",
                     self.filter_statuses
                         .iter()
-                        .filter(|s| matches!(s.state, ListState::Active | ListState::Stale(_)))
+                        .filter(|s| {
+                            LISTS.iter().any(|def| def.id == s.id)
+                                && matches!(s.state, ListState::Active | ListState::Stale(_))
+                        })
                         .count(),
                     self.blocked_total_session
                 )
@@ -1455,12 +1513,13 @@ impl YukiSurfApp {
                 ui.label(egui::RichText::new(error).small().color(theme::WARN));
             }
             ui.add_space(6.0);
-            // Status per daftar: nama | keadaan | aturan | diperbarui.
+            // Status per daftar + sumber scriptlet:
+            // nama | keadaan | aturan/sumber daya | diperbarui.
             egui::Grid::new("filter-status-grid")
                 .num_columns(4)
                 .spacing([10.0, 3.0])
                 .show(ui, |ui| {
-                    for def in LISTS {
+                    for def in LISTS.iter().chain(SCRIPTLET_SOURCES.iter()) {
                         let status = self.filter_statuses.iter().find(|s| s.id == def.id);
                         ui.label(egui::RichText::new(def.name).small());
                         let state_text = match status.map(|s| &s.state) {
@@ -1479,8 +1538,11 @@ impl YukiSurfApp {
                                 .color(theme::TEXT_DIM),
                         );
                         let rules = status.map(|s| s.rule_count).unwrap_or(0);
+                        let note = status.map(|s| s.note.clone()).unwrap_or_default();
                         ui.label(
-                            egui::RichText::new(if rules > 0 {
+                            egui::RichText::new(if !note.is_empty() {
+                                note
+                            } else if rules > 0 {
                                 format!("{rules} aturan")
                             } else {
                                 "—".to_string()
@@ -1516,7 +1578,7 @@ impl YukiSurfApp {
             });
             ui.label(
                 egui::RichText::new(
-                    "Daftar diunduh dari sumber resminya dan disimpan di folder                      data (filters\\). Pembaruan otomatis terjadwal menyusul.",
+                    "Daftar filter dan sumber daya scriptlet diunduh dari sumber                      resminya dan disimpan di folder data (filters\\). Tombol di                      atas memperbarui keduanya. Pembaruan otomatis terjadwal menyusul.",
                 )
                 .small()
                 .color(theme::TEXT_DIM),
@@ -1586,11 +1648,11 @@ impl YukiSurfApp {
                     });
             }
             ui.add_space(6.0);
-            // Atribusi lisensi daftar filter.
+            // Atribusi lisensi daftar filter + sumber scriptlet.
             let label = if self.attribution_expanded {
-                "–  Atribusi & lisensi daftar filter"
+                "–  Atribusi & lisensi daftar filter dan scriptlet"
             } else {
-                "+  Atribusi & lisensi daftar filter"
+                "+  Atribusi & lisensi daftar filter dan scriptlet"
             };
             if ui
                 .add(
@@ -1603,7 +1665,7 @@ impl YukiSurfApp {
                 self.attribution_expanded = !self.attribution_expanded;
             }
             if self.attribution_expanded {
-                for def in LISTS {
+                for def in LISTS.iter().chain(SCRIPTLET_SOURCES.iter()) {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(format!(
@@ -1618,7 +1680,7 @@ impl YukiSurfApp {
                 }
                 ui.label(
                     egui::RichText::new(
-                        "Mesin adblock: adblock-rust dari Brave (MPL-2.0).                          Daftar filter tidak dibundel; diunduh dari sumbernya.",
+                        "Mesin adblock: adblock-rust dari Brave (MPL-2.0).                          Daftar filter dan scriptlet tidak dibundel; diunduh dari sumbernya.",
                     )
                     .small()
                     .color(theme::TEXT_DIM),

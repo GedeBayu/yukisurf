@@ -76,6 +76,13 @@ pub enum WebEvent {
         url: String,
         kind: String,
     },
+    /// Scriptlet adblock disuntik untuk dokumen ini (diagnostik
+    /// log + panel perisai). `names` kosong berarti tidak ada.
+    Scriptlets {
+        id: u64,
+        host: String,
+        names: Vec<String>,
+    },
     Log(String),
 }
 
@@ -534,14 +541,23 @@ mod imp {
                         if args.Uri(&mut uri).is_ok() {
                             let url = take_pwstr(uri);
                             adblock.set_doc_url(id, &url);
-                            // CSS kosmetik sedini mungkin: pasang
-                            // script document-created untuk dokumen
-                            // tujuan (dijaga cek host di dalam
-                            // script), cabut yang lama. Bila script
-                            // ini baru berlaku navigasi berikutnya,
-                            // NavigationCompleted menyuntik ulang
-                            // lewat ExecuteScript.
-                            prepare_cosmetic(&webview_clone, &adblock, &cosmetic, &url);
+                            // CSS kosmetik + scriptlet sedini
+                            // mungkin: pasang script document-created
+                            // untuk dokumen tujuan (dijaga cek host
+                            // di dalam script), cabut yang lama.
+                            // Scriptlet WAJIB di sini, sebelum
+                            // pemutar halaman membaca responsnya;
+                            // NavigationCompleted hanya menyuntik
+                            // ulang CSS lewat ExecuteScript.
+                            prepare_cosmetic(
+                                id,
+                                &webview_clone,
+                                &adblock,
+                                &cosmetic,
+                                &url,
+                                &tx,
+                                &ctx,
+                            );
                             emit(&tx, &ctx, WebEvent::NavStarting { id, url });
                         }
                     }
@@ -1085,11 +1101,20 @@ mod imp {
 
     /// Pasang script kosmetik document-created untuk URL tujuan dan
     /// cabut script navigasi sebelumnya.
+    /// Pasang script document-created (CSS kosmetik + scriptlet)
+    /// untuk URL tujuan dan cabut script navigasi sebelumnya, agar
+    /// tidak menumpuk dan tidak bocor ke situs lain. Scriptlet hanya
+    /// lewat jalur ini (sejak dokumen dibuat, konteks halaman
+    /// utama); SPA yang pindah rute tidak disuntik ulang karena
+    /// proxy scriptlet tetap hidup di dokumen yang sama.
     fn prepare_cosmetic(
+        id: u64,
         webview: &ICoreWebView2,
         adblock: &Arc<AdblockShared>,
         cosmetic: &Rc<RefCell<CosmeticState>>,
         url: &str,
+        tx: &EventTx,
+        ctx: &egui::Context,
     ) {
         let host = host_of(url);
         {
@@ -1103,7 +1128,18 @@ mod imp {
             }
             state.last_url = url.to_string();
         }
+        // Adblock mati / situs di-whitelist / mesin belum siap:
+        // tidak ada CSS, tidak ada scriptlet.
         let Some(resources) = adblock.cosmetic(url) else {
+            emit(
+                tx,
+                ctx,
+                WebEvent::Scriptlets {
+                    id,
+                    host,
+                    names: Vec::new(),
+                },
+            );
             return;
         };
         {
@@ -1111,11 +1147,37 @@ mod imp {
             state.exceptions = resources.exceptions.clone();
             state.generichide = resources.generichide;
         }
-        if resources.css.is_empty() {
-            return;
+        if !resources.css.is_empty() {
+            add_document_created_script(
+                webview,
+                cosmetic,
+                &cosmetic_script(&host, "yukisurf-cosmetic", &resources.css),
+            );
         }
-        let script = cosmetic_script(&host, "yukisurf-cosmetic", &resources.css);
-        let wide_script = wide(&script);
+        if !resources.script.trim().is_empty() {
+            add_document_created_script(
+                webview,
+                cosmetic,
+                &scriptlet_script(&host, &resources.script),
+            );
+        }
+        emit(
+            tx,
+            ctx,
+            WebEvent::Scriptlets {
+                id,
+                host,
+                names: resources.scriptlet_names,
+            },
+        );
+    }
+
+    fn add_document_created_script(
+        webview: &ICoreWebView2,
+        cosmetic: &Rc<RefCell<CosmeticState>>,
+        script: &str,
+    ) {
+        let wide_script = wide(script);
         let cosmetic_clone = cosmetic.clone();
         let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
             move |error_code, script_id| {
@@ -1132,6 +1194,20 @@ mod imp {
                 &handler,
             );
         }
+    }
+
+    /// Bungkus script scriptlet terakit dengan cek host, sama
+    /// seperti CSS kosmetik: script untuk satu situs tidak pernah
+    /// berjalan di situs lain (termasuk iframe pihak ketiga).
+    /// Deklarasi fungsi dependensi + invokasi berada dalam satu
+    /// lingkup IIFE yang sama, persis seperti rakitan mesin.
+    fn scriptlet_script(host: &str, script: &str) -> String {
+        let host_json = serde_json::to_string(host).unwrap_or_else(|_| "\"\"".to_string());
+        format!(
+            "(function(){{try{{var h={host_json};var loc=location.hostname.toLowerCase();\
+             if(loc!==h&&!loc.endsWith('.'+h))return;}}catch(e){{return;}}\
+             {script}\n}})();"
+        )
     }
 
     /// Suntik CSS kosmetik ke dokumen yang sudah jalan (jaminan

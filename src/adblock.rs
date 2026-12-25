@@ -1,19 +1,25 @@
-//! Adblock inti YukiSurf (milestone 2).
+//! Adblock YukiSurf (milestone 2 inti + milestone 3 scriptlet).
 //!
 //! Mesinnya `adblock` (adblock-rust dari Brave, MPL-2.0): network
-//! blocking + cosmetic filtering dengan sintaks uBlock Origin/EasyList,
-//! termasuk aturan pengecualian (`@@`), `$third-party`, `$domain`,
-//! dan tipe request. Scriptlet injection BUKAN milestone ini
-//! (milestone 3), jadi `injected_script` dari mesin sengaja diabaikan.
+//! blocking + cosmetic filtering + scriptlet injection dengan
+//! sintaks uBlock Origin/EasyList, termasuk aturan pengecualian
+//! (`@@`), `$third-party`, `$domain`, tipe request, dan aturan
+//! `##+js(...)`. Scriptlet adalah senjata untuk iklan first-party
+//! (mis. YouTube): disuntik sejak dokumen dibuat sebelum pemutar
+//! membaca responsnya. Sumber daya scriptlet (uBlock Origin
+//! GPL-3.0 + Brave MPL-2.0) diunduh dari sumber resminya, lihat
+//! `src/scriptlets.rs`; scriptlet tepercaya (`requiresTrust`) hanya
+//! boleh disuntik aturan dari daftar uBlock Origin (izin parsing).
 //!
 //! Filter list TIDAK dibundel di repo/rilis karena lisensinya
 //! (GPL-3.0 / CC BY-SA / CC BY): daftar diunduh dari sumber resminya
 //! saat pertama jalan ke `%LOCALAPPDATA%\YukiSurf\filters\`, beserta
 //! metadata (nama, URL sumber, waktu unduh, jumlah aturan, lisensi).
 //! Hasil kompilasi mesin di-cache (`engine.dat`) dengan kunci hash
-//! isi daftar, jadi start berikutnya cepat dan cache batal sendiri
-//! bila daftar berubah. Bila unduhan gagal, browser tetap jalan
-//! tanpa adblock dan kegagalannya tercatat + tampil di Pengaturan.
+//! isi daftar + sumber daya scriptlet, jadi start berikutnya cepat
+//! dan cache batal sendiri bila salah satunya berubah. Bila unduhan
+//! gagal, browser tetap jalan (tanpa adblock, atau tanpa scriptlet
+//! saja) dan kegagalannya tercatat + tampil di Pengaturan.
 //!
 //! Jujur soal batas: iklan first-party (Spotify/YouTube) adalah
 //! perang kucing-tikus; tidak ada jaminan 100%.
@@ -29,10 +35,12 @@ use std::time::Duration;
 use adblock::cosmetic_filter_cache::ProceduralOrActionFilter;
 use adblock::lists::ParseOptions;
 use adblock::request::Request;
+use adblock::resources::{PermissionMask, Resource};
 use adblock::{Engine, FilterSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::scriptlets;
 use crate::store;
 
 /// Satu daftar filter bawaan. URL adalah sumber resmi daftarnya;
@@ -113,6 +121,29 @@ pub const LISTS: &[ListDef] = &[
     },
 ];
 
+/// Sumber daya scriptlet (milestone 3), ditampilkan sejajar daftar
+/// filter di Pengaturan. URL adalah sumber resminya; isinya diunduh
+/// saat pertama jalan, tidak dibundel (lisensi GPL-3.0 / MPL-2.0).
+pub const SCRIPTLET_SOURCES: &[ListDef] = &[
+    ListDef {
+        id: "scriptlets-ubo",
+        name: "Scriptlet uBlock Origin",
+        url:
+            "https://raw.githubusercontent.com/gorhill/uBlock/master/src/js/resources/scriptlets.js",
+        file: "scriptlets/ubo",
+        license: scriptlets::UBO_SCRIPTLETS_LICENSE,
+        attribution: scriptlets::UBO_SCRIPTLETS_ATTRIBUTION,
+    },
+    ListDef {
+        id: "scriptlets-brave",
+        name: "Sumber daya Brave",
+        url: scriptlets::BRAVE_RESOURCES_URL,
+        file: "scriptlets/brave-resources.json",
+        license: scriptlets::BRAVE_RESOURCES_LICENSE,
+        attribution: scriptlets::BRAVE_RESOURCES_ATTRIBUTION,
+    },
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListState {
     /// Belum pernah diunduh / belum diketahui.
@@ -132,15 +163,19 @@ pub struct ListStatus {
     pub state: ListState,
     pub rule_count: usize,
     pub updated_at: Option<String>,
+    /// Keterangan tambahan untuk baris non-daftar (scriptlet:
+    /// jumlah sumber daya), menggantikan kolom jumlah aturan.
+    pub note: String,
 }
 
 impl ListStatus {
-    fn unknown(def: &ListDef) -> ListStatus {
+    pub fn unknown(def: &ListDef) -> ListStatus {
         ListStatus {
             id: def.id.to_string(),
             state: ListState::Unknown,
             rule_count: 0,
             updated_at: None,
+            note: String::new(),
         }
     }
 }
@@ -158,13 +193,20 @@ pub struct ListMeta {
     pub sha256: String,
 }
 
+/// Hasil penyiapan mesin: mesin (sumber daya scriptlet sudah
+/// terpasang), status daftar + scriptlet, peta nama fungsi
+/// scriptlet, dan jumlah sumber daya scriptlet. Kegagalan total
+/// membawa pesan + status per daftar.
+pub type FilterDone =
+    Result<(Engine, Vec<ListStatus>, HashMap<String, String>, usize), (String, Vec<ListStatus>)>;
+
 /// Kejadian dari worker filter ke shell.
 pub enum FilterEvent {
     Log(String),
     Status(Vec<ListStatus>),
-    /// Mesin siap dipasang (atau gagal total: browser jalan tanpa
-    /// adblock, sebabnya di pesan + status per daftar).
-    Done(Result<(Engine, Vec<ListStatus>), (String, Vec<ListStatus>)>),
+    /// Mesin siap dipasang, atau gagal total dan browser jalan
+    /// tanpa adblock.
+    Done(Box<FilterDone>),
 }
 
 /// Keadaan adblock bersama antara shell dan handler WebView2.
@@ -178,6 +220,11 @@ pub struct AdblockShared {
     /// URL dokumen utama per tab, untuk source URL request dan
     /// pemeriksaan whitelist per situs.
     doc_urls: Mutex<HashMap<u64, String>>,
+    /// Nama fungsi JS -> nama sumber daya scriptlet (diagnostik).
+    scriptlet_fn_names: Mutex<HashMap<String, String>>,
+    /// Jumlah sumber daya scriptlet terpasang di mesin (0 = belum
+    /// terunduh/gagal; adblock jaringan/kosmetik tetap jalan).
+    scriptlet_count: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -188,12 +235,18 @@ pub enum Decision {
     Rewrite(String),
 }
 
-/// Hasil kosmetik untuk satu URL dokumen.
+/// Hasil kosmetik + scriptlet untuk satu URL dokumen.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Cosmetic {
     pub css: String,
     pub generichide: bool,
     pub exceptions: HashSet<String>,
+    /// Script scriptlet terakit (dependensi + invokasi) untuk
+    /// disuntik sejak dokumen dibuat; kosong bila tidak ada aturan
+    /// `##+js(...)` yang cocok atau sumber daya belum terunduh.
+    pub script: String,
+    /// Nama scriptlet yang diinvokasi, untuk log/panel diagnostik.
+    pub scriptlet_names: Vec<String>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -204,15 +257,30 @@ impl AdblockShared {
             enabled: AtomicBool::new(enabled),
             whitelist: Mutex::new(whitelist.into_iter().collect()),
             doc_urls: Mutex::new(HashMap::new()),
+            scriptlet_fn_names: Mutex::new(HashMap::new()),
+            scriptlet_count: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
-    pub fn set_engine(&self, engine: Engine) {
+    pub fn set_engine(
+        &self,
+        engine: Engine,
+        scriptlet_fn_names: HashMap<String, String>,
+        scriptlet_count: usize,
+    ) {
         *self.engine.lock().unwrap() = Some(engine);
+        *self.scriptlet_fn_names.lock().unwrap() = scriptlet_fn_names;
+        self.scriptlet_count
+            .store(scriptlet_count, Ordering::Relaxed);
     }
 
     pub fn has_engine(&self) -> bool {
         self.engine.lock().unwrap().is_some()
+    }
+
+    /// Jumlah sumber daya scriptlet terpasang (0 = belum/gagal).
+    pub fn scriptlet_count(&self) -> usize {
+        self.scriptlet_count.load(Ordering::Relaxed)
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -309,7 +377,7 @@ impl AdblockShared {
         let resources = engine.url_cosmetic_resources(url);
         let mut css = hide_css(&resources.hide_selectors);
         // Filter prosedural yang bisa dinyatakan sebagai CSS murni
-        // ikut dipakai; sisanya (butuh JS) milestone 3.
+        // ikut dipakai; sisanya butuh mesin prosedural JS (belum).
         for action in &resources.procedural_actions {
             if let Ok(filter) = serde_json::from_str::<ProceduralOrActionFilter>(action) {
                 if let Some((selector, style)) = filter.as_css() {
@@ -317,10 +385,20 @@ impl AdblockShared {
                 }
             }
         }
+        // Scriptlet ##+js(...) terakit dari mesin (milestone 3).
+        let script = resources.injected_script;
+        let scriptlet_names = if script.trim().is_empty() {
+            Vec::new()
+        } else {
+            let fn_names = self.scriptlet_fn_names.lock().unwrap();
+            scriptlets::invoked_scriptlet_names(&script, &fn_names)
+        };
         Some(Cosmetic {
             css,
             generichide: resources.generichide,
             exceptions: resources.exceptions,
+            script,
+            scriptlet_names,
         })
     }
 
@@ -507,12 +585,20 @@ pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
             filters_dir.display()
         );
         let _ = tx.send(FilterEvent::Log(message.clone()));
-        let statuses: Vec<ListStatus> = LISTS.iter().map(ListStatus::unknown).collect();
-        let _ = tx.send(FilterEvent::Done(Err((message, statuses))));
+        let statuses: Vec<ListStatus> = LISTS
+            .iter()
+            .chain(SCRIPTLET_SOURCES.iter())
+            .map(ListStatus::unknown)
+            .collect();
+        let _ = tx.send(FilterEvent::Done(Box::new(Err((message, statuses)))));
         return;
     }
 
-    let mut statuses: Vec<ListStatus> = LISTS.iter().map(ListStatus::unknown).collect();
+    let mut statuses: Vec<ListStatus> = LISTS
+        .iter()
+        .chain(SCRIPTLET_SOURCES.iter())
+        .map(ListStatus::unknown)
+        .collect();
     let mut metas: Vec<ListMeta> = load_metadata(&filters_dir);
     let mut texts: Vec<(usize, String)> = Vec::new();
 
@@ -601,6 +687,13 @@ pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
         let _ = tx.send(FilterEvent::Status(statuses.clone()));
     }
 
+    // Sumber daya scriptlet (milestone 3): diunduh/disiapkan sesudah
+    // daftar, sebelum mesin dirakit. Gagal di sini tidak mematikan
+    // adblock jaringan/kosmetik.
+    let (resources, scriptlet_fn_names) =
+        prepare_scriptlet_resources(&filters_dir, force_update, tx, &mut statuses, &mut metas);
+    let scriptlet_count = resources.len();
+
     if let Err(e) = save_metadata(&filters_dir, &metas) {
         let _ = tx.send(FilterEvent::Log(format!(
             "Gagal menyimpan metadata daftar filter: {e}"
@@ -613,11 +706,15 @@ pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
                        tekan \"Perbarui daftar filter\" di Pengaturan."
             .to_string();
         let _ = tx.send(FilterEvent::Log(message.clone()));
-        let _ = tx.send(FilterEvent::Done(Err((message, statuses))));
+        let _ = tx.send(FilterEvent::Done(Box::new(Err((message, statuses)))));
         return;
     }
 
-    // Kunci cache: hash gabungan id + isi tiap daftar yang dipakai.
+    // Kunci cache: hash gabungan id + isi tiap daftar yang dipakai
+    // + sumber daya scriptlet; berubah salah satu, cache batal.
+    // (Sumber daya sendiri tidak ikut terserialisasi di engine.dat,
+    // tapi kunci yang ikut berubah memaksa kompilasi ulang yang
+    // bersih dan jujur soal apa yang terpasang.)
     let mut hasher = Sha256::new();
     for (index, text) in &texts {
         hasher.update(LISTS[*index].id.as_bytes());
@@ -625,8 +722,14 @@ pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
         hasher.update(text.as_bytes());
         hasher.update([0u8]);
     }
+    for resource in &resources {
+        hasher.update(resource.name.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(resource.content.as_bytes());
+        hasher.update([0u8]);
+    }
     let cache_key = format!(
-        "adblock-0.14:{}",
+        "adblock-0.14-m3:{}",
         hasher
             .finalize()
             .iter()
@@ -642,12 +745,19 @@ pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
             let mut engine = Engine::default();
             match engine.deserialize(&bytes) {
                 Ok(()) => {
+                    engine.use_resources(resources);
                     let total: usize = statuses.iter().map(|s| s.rule_count).sum();
                     let _ = tx.send(FilterEvent::Log(format!(
-                        "Adblock aktif dari cache: {} daftar, {total} aturan.",
+                        "Adblock aktif dari cache: {} daftar, {total} aturan, \
+                         {scriptlet_count} sumber daya scriptlet.",
                         texts.len()
                     )));
-                    let _ = tx.send(FilterEvent::Done(Ok((engine, statuses))));
+                    let _ = tx.send(FilterEvent::Done(Box::new(Ok((
+                        engine,
+                        statuses,
+                        scriptlet_fn_names,
+                        scriptlet_count,
+                    )))));
                     return;
                 }
                 Err(e) => {
@@ -664,10 +774,24 @@ pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
         texts.len()
     )));
     let mut filter_set = FilterSet::new(false);
-    for (_, text) in &texts {
-        filter_set.add_filter_list(text.clone(), ParseOptions::default());
+    for (index, text) in &texts {
+        // Scriptlet tepercaya (requiresTrust) hanya boleh disuntik
+        // aturan dari daftar uBlock Origin sendiri, seperti di uBO.
+        let permissions = if LISTS[*index].id.starts_with("ubo-") {
+            scriptlets::TRUST_PERMISSION
+        } else {
+            PermissionMask::default()
+        };
+        filter_set.add_filter_list(
+            text.clone(),
+            ParseOptions {
+                permissions,
+                ..ParseOptions::default()
+            },
+        );
     }
-    let engine = Engine::new_with_filter_set(filter_set);
+    let mut engine = Engine::new_with_filter_set(filter_set);
+    engine.use_resources(resources);
     if let Err(e) = store::write_atomic(&cache_path, &engine.serialize())
         .and_then(|()| store::write_atomic(&key_path, cache_key.as_bytes()))
     {
@@ -677,10 +801,306 @@ pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
     }
     let total: usize = statuses.iter().map(|s| s.rule_count).sum();
     let _ = tx.send(FilterEvent::Log(format!(
-        "Adblock aktif: {} daftar, {total} aturan.",
+        "Adblock aktif: {} daftar, {total} aturan, \
+         {scriptlet_count} sumber daya scriptlet.",
         texts.len()
     )));
-    let _ = tx.send(FilterEvent::Done(Ok((engine, statuses))));
+    let _ = tx.send(FilterEvent::Done(Box::new(Ok((
+        engine,
+        statuses,
+        scriptlet_fn_names,
+        scriptlet_count,
+    )))));
+}
+
+/// Siapkan sumber daya scriptlet: unduh dari sumber resminya bila
+/// belum ada / dipaksa perbarui, parse menjadi `Resource`, dan
+/// perbarui status + metadata. Kegagalan salah satu sumber tidak
+/// menggagalkan yang lain maupun adblock jaringan/kosmetik;
+/// salinan lama dipakai bila ada, semua kegagalan tercatat di log
+/// dan tampil di Pengaturan (tombol "Perbarui daftar filter" ikut
+/// mencoba lagi).
+fn prepare_scriptlet_resources(
+    filters_dir: &Path,
+    force_update: bool,
+    tx: &Sender<FilterEvent>,
+    statuses: &mut [ListStatus],
+    metas: &mut Vec<ListMeta>,
+) -> (Vec<Resource>, HashMap<String, String>) {
+    let mut resources: Vec<Resource> = Vec::new();
+    let mut fn_names: HashMap<String, String> = HashMap::new();
+    let base = LISTS.len();
+
+    // --- Scriptlet uBlock Origin (berkas sumber ES module) ---
+    let ubo_def = &SCRIPTLET_SOURCES[0];
+    let ubo_dir = filters_dir.join("scriptlets").join("ubo");
+    let existing_ubo = read_ubo_files(&ubo_dir);
+    let existing_parsed = existing_ubo
+        .as_ref()
+        .map(|files| scriptlets::parse_ubo_scriptlets(files))
+        .filter(|parsed| ubo_resources_valid(&parsed.resources));
+    let mut ubo_parsed = None;
+    if force_update || existing_parsed.is_none() {
+        statuses[base].state = ListState::Downloading;
+        let _ = tx.send(FilterEvent::Status(statuses.to_vec()));
+        let _ = tx.send(FilterEvent::Log(format!(
+            "Mengunduh scriptlet uBlock Origin dari {}…",
+            scriptlets::UBO_SCRIPTLETS_BASE
+        )));
+        match download_ubo_scriptlets(&ubo_dir) {
+            Ok(files) => {
+                let parsed = scriptlets::parse_ubo_scriptlets(&files);
+                if ubo_resources_valid(&parsed.resources) {
+                    let _ = tx.send(FilterEvent::Log(format!(
+                        "Scriptlet uBlock Origin terunduh: {} berkas, {} sumber daya.",
+                        files.len(),
+                        parsed.resources.len()
+                    )));
+                    if !parsed.unresolved_deps.is_empty() {
+                        let _ = tx.send(FilterEvent::Log(format!(
+                            "Scriptlet uBO: {} dependensi tidak teratasi ({}).",
+                            parsed.unresolved_deps.len(),
+                            parsed
+                                .unresolved_deps
+                                .iter()
+                                .take(3)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )));
+                    }
+                    upsert_meta_raw(
+                        metas,
+                        ubo_def,
+                        parsed.resources.len(),
+                        &files
+                            .iter()
+                            .map(|(n, t)| format!("{n}\n{t}"))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
+                    ubo_parsed = Some(parsed);
+                } else {
+                    let reason = format!(
+                        "hasil parse hanya {} sumber daya / scriptlet kunci hilang",
+                        parsed.resources.len()
+                    );
+                    let _ = tx.send(FilterEvent::Log(format!(
+                        "Unduhan scriptlet uBlock Origin ditolak: {reason}."
+                    )));
+                    match existing_parsed {
+                        Some(old) => {
+                            statuses[base].state = ListState::Stale(reason);
+                            ubo_parsed = Some(old);
+                        }
+                        None => statuses[base].state = ListState::Failed(reason),
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(FilterEvent::Log(format!(
+                    "Gagal mengunduh scriptlet uBlock Origin: {e}"
+                )));
+                match existing_parsed {
+                    Some(old) => {
+                        statuses[base].state = ListState::Stale(e);
+                        ubo_parsed = Some(old);
+                    }
+                    None => statuses[base].state = ListState::Failed(e),
+                }
+            }
+        }
+    } else {
+        ubo_parsed = existing_parsed;
+    }
+    if let Some(parsed) = ubo_parsed {
+        statuses[base].note = format!("{} sumber daya", parsed.resources.len());
+        statuses[base].updated_at = metas
+            .iter()
+            .find(|m| m.id == ubo_def.id)
+            .map(|m| m.updated_at.clone())
+            .filter(|s| !s.is_empty());
+        if matches!(
+            statuses[base].state,
+            ListState::Unknown | ListState::Downloading
+        ) {
+            statuses[base].state = ListState::Active;
+        }
+        fn_names = parsed.fn_names;
+        resources.extend(parsed.resources);
+    }
+    let _ = tx.send(FilterEvent::Status(statuses.to_vec()));
+
+    // --- Sumber daya kustom Brave (resources.json siap pakai) ---
+    let brave_def = &SCRIPTLET_SOURCES[1];
+    let brave_path = filters_dir.join("scriptlets").join("brave-resources.json");
+    let existing_brave = std::fs::read_to_string(&brave_path).ok().and_then(|text| {
+        scriptlets::parse_brave_resources(&text)
+            .ok()
+            .map(|r| (text, r))
+    });
+    let mut brave_resources = None;
+    if force_update || existing_brave.is_none() {
+        statuses[base + 1].state = ListState::Downloading;
+        let _ = tx.send(FilterEvent::Status(statuses.to_vec()));
+        let _ = tx.send(FilterEvent::Log(format!(
+            "Mengunduh sumber daya Brave dari {}…",
+            brave_def.url
+        )));
+        match download_text(brave_def.url)
+            .and_then(|text| scriptlets::parse_brave_resources(&text).map(|r| (text, r)))
+        {
+            Ok((text, parsed)) => {
+                if let Some(parent) = brave_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Err(e) = store::write_atomic(&brave_path, text.as_bytes()) {
+                    let _ = tx.send(FilterEvent::Log(format!(
+                        "Sumber daya Brave terunduh tapi gagal disimpan: {e}"
+                    )));
+                }
+                let _ = tx.send(FilterEvent::Log(format!(
+                    "Sumber daya Brave terunduh: {} sumber daya.",
+                    parsed.len()
+                )));
+                upsert_meta_raw(metas, brave_def, parsed.len(), &text);
+                brave_resources = Some(parsed);
+            }
+            Err(e) => {
+                let _ = tx.send(FilterEvent::Log(format!(
+                    "Gagal mengunduh sumber daya Brave: {e}"
+                )));
+                match existing_brave {
+                    Some((_, old)) => {
+                        statuses[base + 1].state = ListState::Stale(e);
+                        brave_resources = Some(old);
+                    }
+                    None => statuses[base + 1].state = ListState::Failed(e),
+                }
+            }
+        }
+    } else {
+        brave_resources = existing_brave.map(|(_, r)| r);
+    }
+    if let Some(parsed) = brave_resources {
+        statuses[base + 1].note = format!("{} sumber daya", parsed.len());
+        statuses[base + 1].updated_at = metas
+            .iter()
+            .find(|m| m.id == brave_def.id)
+            .map(|m| m.updated_at.clone())
+            .filter(|s| !s.is_empty());
+        if matches!(
+            statuses[base + 1].state,
+            ListState::Unknown | ListState::Downloading
+        ) {
+            statuses[base + 1].state = ListState::Active;
+        }
+        // Nama yang sudah ada dari uBO menang (sumber utama).
+        let existing_names: std::collections::HashSet<String> =
+            resources.iter().map(|r| r.name.clone()).collect();
+        resources.extend(
+            parsed
+                .into_iter()
+                .filter(|r| !existing_names.contains(&r.name)),
+        );
+    }
+    let _ = tx.send(FilterEvent::Status(statuses.to_vec()));
+
+    if resources.is_empty() {
+        let _ = tx.send(FilterEvent::Log(
+            "Sumber daya scriptlet tidak tersedia; adblock jaringan/kosmetik \
+             tetap jalan, aturan ##+js(...) belum diterapkan. Tekan \
+             \"Perbarui daftar filter\" di Pengaturan untuk mencoba lagi."
+                .to_string(),
+        ));
+    }
+    (resources, fn_names)
+}
+
+/// Scriptlet uBO hasil parse layak pakai: cukup banyak dan
+/// scriptlet kunci anti-iklan YouTube ada.
+fn ubo_resources_valid(resources: &[Resource]) -> bool {
+    resources.len() >= 50
+        && resources.iter().any(|r| r.name == "json-prune.js")
+        && resources.iter().any(|r| r.name == "set-constant.js")
+        && resources.iter().any(|r| r.name == "safe-self.fn")
+}
+
+/// Baca salinan lokal berkas scriptlet uBO bila ada.
+fn read_ubo_files(ubo_dir: &Path) -> Option<Vec<(String, String)>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(ubo_dir).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".js") {
+            if let Ok(text) = std::fs::read_to_string(entry.path()) {
+                files.push((name, text));
+            }
+        }
+    }
+    if files
+        .iter()
+        .any(|(n, _)| n == scriptlets::UBO_SCRIPTLETS_ENTRY)
+    {
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        Some(files)
+    } else {
+        None
+    }
+}
+
+/// Unduh berkas scriptlet uBO mengikuti graf import dari
+/// `scriptlets.js`, simpan ke folder pengguna. URL sumber resmi:
+/// raw.githubusercontent.com/gorhill/uBlock (master).
+fn download_ubo_scriptlets(ubo_dir: &Path) -> Result<Vec<(String, String)>, String> {
+    std::fs::create_dir_all(ubo_dir)
+        .map_err(|e| format!("gagal membuat folder {}: {e}", ubo_dir.display()))?;
+    let mut queue: Vec<String> = vec![scriptlets::UBO_SCRIPTLETS_ENTRY.to_string()];
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut files: Vec<(String, String)> = Vec::new();
+    while let Some(path) = queue.pop() {
+        if !visited.insert(path.clone()) {
+            continue;
+        }
+        if visited.len() > 64 {
+            return Err("graf import scriptlet uBO terlalu besar".to_string());
+        }
+        let url = ubo_url_for(&path);
+        let text = download_text(&url)?;
+        let trimmed = text.trim_start();
+        if trimmed.starts_with('<')
+            || !(text.contains("registerScriptlet")
+                || text.contains("builtinScriptlets")
+                || text.contains("export "))
+        {
+            return Err(format!("isi {path} tidak tampak seperti sumber scriptlet"));
+        }
+        for spec in scriptlets::import_specifiers(&text) {
+            queue.push(scriptlets::resolve_import(&path, &spec));
+        }
+        let local = ubo_dir.join(scriptlets::local_file_name(&path));
+        store::write_atomic(&local, text.as_bytes())
+            .map_err(|e| format!("gagal menyimpan {}: {e}", local.display()))?;
+        files.push((scriptlets::local_file_name(&path), text));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+/// URL unduhan untuk path relatif terhadap `src/js/resources/`.
+fn ubo_url_for(path: &str) -> String {
+    let mut base = scriptlets::UBO_SCRIPTLETS_BASE.to_string();
+    let mut rest = path;
+    while let Some(stripped) = rest.strip_prefix("../") {
+        // Naik satu tingkat dari basis.
+        let trimmed = base.trim_end_matches('/');
+        base = match trimmed.rfind('/') {
+            Some(pos) => format!("{}/", &trimmed[..pos]),
+            None => base,
+        };
+        rest = stripped;
+    }
+    format!("{base}{rest}")
 }
 
 fn load_metadata(filters_dir: &Path) -> Vec<ListMeta> {
@@ -696,14 +1116,20 @@ fn save_metadata(filters_dir: &Path, metas: &[ListMeta]) -> Result<(), String> {
 }
 
 fn upsert_meta(metas: &mut Vec<ListMeta>, def: &ListDef, text: &str) {
+    upsert_meta_raw(metas, def, count_rules(text), text);
+}
+
+/// Metadata untuk sumber non-daftar (scriptlet): `count` adalah
+/// jumlah sumber daya, `hash_source` teks untuk sidik jari SHA-256.
+fn upsert_meta_raw(metas: &mut Vec<ListMeta>, def: &ListDef, count: usize, hash_source: &str) {
     let meta = ListMeta {
         id: def.id.to_string(),
         name: def.name.to_string(),
         url: def.url.to_string(),
         license: def.license.to_string(),
         updated_at: store::timestamp(),
-        rule_count: count_rules(text),
-        sha256: sha256_hex(text.as_bytes()),
+        rule_count: count,
+        sha256: sha256_hex(hash_source.as_bytes()),
     };
     if let Some(existing) = metas.iter_mut().find(|m| m.id == def.id) {
         *existing = meta;
@@ -715,8 +1141,19 @@ fn upsert_meta(metas: &mut Vec<ListMeta>, def: &ListDef, text: &str) {
 /// Bangun mesin langsung dari teks aturan (untuk tes fixture).
 #[cfg(test)]
 pub fn engine_from_rules(rules: &str) -> Engine {
+    engine_from_rules_with_permissions(rules, PermissionMask::default())
+}
+
+#[cfg(test)]
+pub fn engine_from_rules_with_permissions(rules: &str, permissions: PermissionMask) -> Engine {
     let mut filter_set = FilterSet::new(false);
-    filter_set.add_filter_list(rules.to_string(), ParseOptions::default());
+    filter_set.add_filter_list(
+        rules.to_string(),
+        ParseOptions {
+            permissions,
+            ..ParseOptions::default()
+        },
+    );
     Engine::new_with_filter_set(filter_set)
 }
 
@@ -726,7 +1163,7 @@ mod tests {
 
     fn shared_with(rules: &str) -> AdblockShared {
         let shared = AdblockShared::new(true, Vec::new());
-        shared.set_engine(engine_from_rules(rules));
+        shared.set_engine(engine_from_rules(rules), HashMap::new(), 0);
         shared
     }
 
@@ -849,7 +1286,7 @@ mod tests {
         assert!(!host_matches("kompas.com", "detik.com"));
 
         let shared = AdblockShared::new(true, vec!["detik.com".to_string()]);
-        shared.set_engine(engine_from_rules("||ads.example.com^\n"));
+        shared.set_engine(engine_from_rules("||ads.example.com^\n"), HashMap::new(), 0);
         assert!(matches!(
             shared.check(
                 "https://ads.example.com/x.js",
@@ -923,5 +1360,207 @@ mod tests {
         assert_eq!(loaded[0].url, LISTS[0].url);
         assert!(!loaded[0].sha256.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Fixture scriptlet gaya uBO: json-prune + set-constant +
+    /// trusted-set-cookie dengan dependensi safe-self.fn.
+    fn scriptlet_fixture() -> (Vec<Resource>, HashMap<String, String>) {
+        let files = vec![
+            (
+                "json-prune.js".to_string(),
+                "export function jsonPrune(paths = '') { return safeSelf().prune(paths); }\n\
+                 registerScriptlet(jsonPrune, {\n name: 'json-prune.js',\n\
+                 dependencies: [safeSelf],\n});\n\
+                 export function trustedSetCookie(name = '') { document.cookie = name; }\n\
+                 registerScriptlet(trustedSetCookie, {\n name: 'trusted-set-cookie.js',\n\
+                 requiresTrust: true,\n dependencies: [safeSelf],\n});\n"
+                    .to_string(),
+            ),
+            (
+                "safe-self.js".to_string(),
+                "export function safeSelf() { return { prune: function(p) { return p; } }; }\n\
+                 registerScriptlet(safeSelf, { name: 'safe-self.fn' });\n\
+                 builtinScriptlets.push({\n name: 'set-constant.js',\n\
+                 aliases: ['set'],\n fn: setConstant,\n\
+                 dependencies: ['safe-self.fn'],\n});\n\
+                 function setConstant(chain = '', value = '') { return chain; }\n"
+                    .to_string(),
+            ),
+        ];
+        let parsed = scriptlets::parse_ubo_scriptlets(&files);
+        assert!(
+            parsed.unresolved_deps.is_empty(),
+            "{:?}",
+            parsed.unresolved_deps
+        );
+        (parsed.resources, parsed.fn_names)
+    }
+
+    #[test]
+    fn scriptlet_injection_youtube_rules() {
+        let (resources, fn_names) = scriptlet_fixture();
+        let rules = "music.youtube.com,www.youtube.com##+js(json-prune, adPlacements playerAds)\n\
+                     music.youtube.com,www.youtube.com##+js(set, ytInitialPlayerResponse.adPlacements, undefined)\n\
+                     www.youtube.com##+js(trusted-set-cookie, test, 1)\n";
+        // Daftar tepercaya (gaya uBO): scriptlet tepercaya ikut.
+        let mut engine = engine_from_rules_with_permissions(rules, scriptlets::TRUST_PERMISSION);
+        let count = resources.len();
+        engine.use_resources(resources.clone());
+        let shared = AdblockShared::new(true, Vec::new());
+        shared.set_engine(engine, fn_names.clone(), count);
+
+        let cosmetic = shared
+            .cosmetic("https://music.youtube.com/watch?v=x")
+            .unwrap();
+        assert!(
+            cosmetic.script.contains("jsonPrune("),
+            "{}",
+            cosmetic.script
+        );
+        assert!(
+            cosmetic.script.contains("setConstant("),
+            "{}",
+            cosmetic.script
+        );
+        // Dependensi safe-self.fn ikut terakit.
+        assert!(cosmetic.script.contains("function safeSelf()"));
+        let mut names = cosmetic.scriptlet_names.clone();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["json-prune.js".to_string(), "set-constant.js".to_string()]
+        );
+
+        let cosmetic = shared.cosmetic("https://www.youtube.com/").unwrap();
+        assert!(cosmetic.script.contains("trustedSetCookie("));
+
+        // Situs lain: tidak ada scriptlet.
+        let cosmetic = shared.cosmetic("https://example.com/").unwrap();
+        assert!(cosmetic.script.trim().is_empty());
+        assert!(cosmetic.scriptlet_names.is_empty());
+
+        // Whitelist mematikan injeksi sepenuhnya.
+        let shared_wl = AdblockShared::new(true, vec!["youtube.com".to_string()]);
+        let mut engine = engine_from_rules_with_permissions(rules, scriptlets::TRUST_PERMISSION);
+        engine.use_resources(resources.clone());
+        shared_wl.set_engine(engine, fn_names.clone(), count);
+        assert!(shared_wl.cosmetic("https://music.youtube.com/").is_none());
+
+        // Tanpa izin trust, scriptlet tepercaya tidak disuntik,
+        // yang biasa tetap jalan.
+        let mut engine = engine_from_rules(rules);
+        engine.use_resources(resources);
+        let shared_untrusted = AdblockShared::new(true, Vec::new());
+        shared_untrusted.set_engine(engine, fn_names, count);
+        let cosmetic = shared_untrusted
+            .cosmetic("https://www.youtube.com/")
+            .unwrap();
+        assert!(cosmetic.script.contains("jsonPrune("));
+        assert!(!cosmetic.script.contains("trustedSetCookie("));
+    }
+
+    /// Verifikasi live dengan berkas sungguhan yang diunduh manual
+    /// ke folder sementara (tidak jalan di CI):
+    /// `YUKISURF_LIVE_DIR=/tmp/ys3 cargo test live_scriptlet -- --ignored --nocapture`
+    /// Folder berisi `ubo/*.js`, `brave-resources.json`, dan daftar
+    /// `filters.txt`/`privacy.txt`/`badware.txt`/`quick-fixes.txt`
+    /// (+ daftar lain bila ada).
+    #[test]
+    #[ignore]
+    fn live_scriptlet_resources() {
+        let dir = std::env::var("YUKISURF_LIVE_DIR").expect("YUKISURF_LIVE_DIR");
+        let dir = std::path::Path::new(&dir);
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir.join("ubo")).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".js") {
+                files.push((name, std::fs::read_to_string(entry.path()).unwrap()));
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let parsed = scriptlets::parse_ubo_scriptlets(&files);
+        println!(
+            "uBO: {} berkas, {} sumber daya, {} dependensi tak teratasi: {:?}",
+            files.len(),
+            parsed.resources.len(),
+            parsed.unresolved_deps.len(),
+            parsed.unresolved_deps
+        );
+        assert!(ubo_resources_valid(&parsed.resources));
+
+        let brave_text = std::fs::read_to_string(dir.join("brave-resources.json")).unwrap();
+        let brave = scriptlets::parse_brave_resources(&brave_text).unwrap();
+        println!("Brave: {} sumber daya", brave.len());
+
+        let mut resources = parsed.resources;
+        let names: std::collections::HashSet<String> =
+            resources.iter().map(|r| r.name.clone()).collect();
+        resources.extend(brave.into_iter().filter(|r| !names.contains(&r.name)));
+        println!("Total sumber daya: {}", resources.len());
+
+        let mut filter_set = FilterSet::new(false);
+        for (file, trusted) in [
+            ("filters.txt", true),
+            ("privacy.txt", true),
+            ("badware.txt", true),
+            ("quick-fixes.txt", true),
+            ("easylist.txt", false),
+            ("easyprivacy.txt", false),
+            ("fanboy-annoyance.txt", false),
+            ("abpindo.txt", false),
+        ] {
+            if let Ok(text) = std::fs::read_to_string(dir.join(file)) {
+                println!("{file}: {} aturan", count_rules(&text));
+                filter_set.add_filter_list(
+                    text,
+                    ParseOptions {
+                        permissions: if trusted {
+                            scriptlets::TRUST_PERMISSION
+                        } else {
+                            PermissionMask::default()
+                        },
+                        ..ParseOptions::default()
+                    },
+                );
+            }
+        }
+        let mut engine = Engine::new_with_filter_set(filter_set);
+        let count = resources.len();
+        engine.use_resources(resources);
+        let shared = AdblockShared::new(true, Vec::new());
+        shared.set_engine(engine, parsed.fn_names, count);
+
+        for url in [
+            "https://music.youtube.com/watch?v=x",
+            "https://www.youtube.com/watch?v=x",
+            "https://open.spotify.com/track/x",
+            "https://github.com/GedeBayu/yukisurf",
+        ] {
+            let cosmetic = shared.cosmetic(url).unwrap();
+            println!(
+                "{url}: {} scriptlet {:?}, script {} byte, css {} byte",
+                cosmetic.scriptlet_names.len(),
+                cosmetic.scriptlet_names,
+                cosmetic.script.len(),
+                cosmetic.css.len()
+            );
+            let dump = dir.join(format!(
+                "assembled-{}.js",
+                url.split('/').nth(2).unwrap_or("page")
+            ));
+            std::fs::write(&dump, &cosmetic.script).unwrap();
+            if url.contains("youtube") {
+                assert!(
+                    cosmetic
+                        .scriptlet_names
+                        .iter()
+                        .any(|n| n == "json-prune.js"),
+                    "{url} tanpa json-prune: {:?}",
+                    cosmetic.scriptlet_names
+                );
+                assert!(cosmetic.script.contains("adPlacements"));
+            }
+        }
     }
 }

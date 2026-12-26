@@ -27,7 +27,11 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
 
 - `src/main.rs` — jendela eframe, ikon.
 - `src/app.rs` — shell egui: tab strip, toolbar, halaman tab baru,
-  pengaturan, panel log, shortcut sisi shell, sinkronisasi
+  pengaturan (sejak 3.1.2 layout sidebar kategori Pilihan B
+  pilihan pemilik: Umum/Adblock/Izin situs/Pembaruan/Data, isi
+  lebar penuh, sempit jadi baris tombol atas; jangan kunci lagi
+  kartu Pengaturan ke lebar tetap 520 — itu menyisakan separuh
+  jendela kosong), panel log, shortcut sisi shell, sinkronisasi
   bounds/visibilitas controller. Panel egui (pengaturan/tab baru)
   menyembunyikan controller aktif untuk menghindari airspace;
   panel log mengecilkan bounds controller, bukan menyembunyikannya.
@@ -255,8 +259,9 @@ tanpa newline akhir) dan validasi lama mewajibkan `\n` akhir.
 Jangan kembalikan syarat newline itu; daftar sah lain bisa
 berakhir tanpa newline. Penggantinya header daftar + minimal 10
 aturan + baris terakhir utuh + content-length, dan penolakan
-mencatat alasan persis + ukuran byte. Konfirmasi ketiga daftar
-aktif di laptop pemilik masih menunggu.
+mencatat alasan persis + ukuran byte. Konfirmasi di laptop pemilik
+2026-12-27: 13 daftar aktif semua, 919.304 aturan, scriptlet
+270 sumber daya, 1.636 request diblokir dalam sesi.
 
 Jujur soal batas: iklan first-party (Spotify/YouTube) perang
 kucing-tikus, tidak ada jaminan 100%. Uji pemilik milestone 3:

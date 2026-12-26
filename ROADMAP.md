@@ -138,9 +138,25 @@ dan ditutup sebelum pindah modul berikutnya; jangan melompat.
       terakhir utuh + content-length; HTML/JSON error dan
       unduhan terpotong tetap ditolak; alasan penolakan spesifik
       + ukuran byte di log
-- [ ] Konfirmasi di laptop pemilik: update dua klik, tekan
-      "Perbarui daftar filter", ketiga daftar harus aktif
-      (AdGuard boleh dimatikan lagi sesudah terbukti bisa)
+- [x] Konfirmasi di laptop pemilik (2026-12-27): 13 daftar
+      aktif semua, 919.304 aturan, scriptlet 270 sumber daya,
+      1.636 request diblokir dalam sesi
+
+## Milestone 3.1.2 — Layout Pengaturan sidebar (selesai dibangun)
+
+- [x] Bug layout dari screenshot pemilik: kartu Pengaturan
+      dikunci lebar 520 sehingga separuh kanan jendela kosong,
+      teks kepotong di tepi scroll dan log rapat
+- [x] Pemilik memilih Pilihan B dari tiga pilihan layout:
+      sidebar kategori tetap (Umum/Adblock/Izin situs/
+      Pembaruan/Data) + isi kanan lebar penuh; jendela sempit
+      kategori jadi baris tombol di atas
+- [x] Daftar filter jadi tabel kolom terkunci (toggle | nama |
+      status | jumlah | tanggal); kontrol pembaruan/privasi dan
+      aturan kustom berdampingan di kartu lebar; jarak baris log
+      diperlega, label wrap eksplisit
+- [ ] Konfirmasi layout di laptop pemilik (fullscreen + jendela
+      kecil, semua kategori, scroll, salin log)
 
 ## Milestone 4 — Kebutuhan harian + tab tidur + Mode Beku
 

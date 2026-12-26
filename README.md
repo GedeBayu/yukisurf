@@ -11,7 +11,7 @@ Edge/Chrome dan update keamanan mesinnya diurus Microsoft.
 
 ## Status
 
-Milestone 3.1.1 — fondasi (shell, multi-tab, navigasi, session
+Milestone 3.1.2 — fondasi (shell, multi-tab, navigasi, session
 restore, pengaturan tersimpan, log diagnostik live, cek komponen
 web, copy-paste address bar + menu klik-kanan), updater dua klik di
 Pengaturan > Pembaruan, dan adblock maksimal: network blocking,
@@ -31,7 +31,13 @@ scriptlet 270 sumber daya, tetapi Adblock Warning Removal dan
 kedua daftar AdGuard gagal diunduh karena validasi lama menolak
 daftar sah yang tidak diakhiri newline; diperbaiki di 3.1.1
 (validasi header + baris terakhir utuh + alasan penolakan
-spesifik di log). Iklan first-party tetap kucing-kucingan tanpa
+spesifik di log). Uji laptop 3.1.1: 13 daftar aktif semua
+(919.304 aturan, scriptlet 270 sumber daya, 1.636 request
+diblokir dalam sesi). Layout Pengaturan diperbaiki di 3.1.2:
+sidebar kategori (Umum/Adblock/Izin situs/Pembaruan/Data) +
+isi lebar penuh — pilihan pemilik dari tiga pilihan layout —
+menggantikan kartu sempit yang menyisakan separuh jendela
+kosong; daftar filter jadi tabel kolom terkunci. Iklan first-party tetap kucing-kucingan tanpa
 jaminan 100%.
 CNAME uncloaking ditunda (ongkos latensi/privasi DNS); Mode Beku
 tetap milestone 4. Lihat [ROADMAP.md](ROADMAP.md).

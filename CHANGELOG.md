@@ -1,5 +1,29 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.3.1.2 — Layout Pengaturan sidebar kategori
+
+- **Hasil uji pemilik 3.1.1**: 13 daftar aktif semua (919.304
+  aturan, scriptlet 270 sumber daya, 1.636 request diblokir
+  dalam sesi) — perbaikan validasi newline terbukti.
+- **Bug layout (screenshot pemilik)**: halaman Pengaturan hanya
+  memakai separuh kiri jendela (kartu dikunci lebar 520),
+  separuh kanan kosong; teks kepotong di tepi area scroll dan
+  baris log tampak rapat/tumpang tindih.
+- **Layout baru Pilihan B** (dipilih pemilik dari tiga pilihan):
+  sidebar kategori tetap di kiri (Umum, Adblock, Izin situs,
+  Pembaruan, Data) dengan sorotan aksen ice-blue, isi kanan
+  memakai sisa lebar penuh dan scroll sendiri; jendela sempit
+  kategori jadi baris tombol di atas, isi satu kolom.
+- **Adblock**: daftar filter + sumber scriptlet jadi tabel lebar
+  kolom terkunci sejajar (toggle | nama | status | jumlah |
+  tanggal), nama panjang AdGuard tidak kepotong; kontrol
+  pembaruan/privasi dan aturan kustom berdampingan dua kolom di
+  kartu lebar; izin situs pindah ke kategorinya sendiri.
+- **Teks**: jarak baris log diperlega, label log wrap eksplisit,
+  area scroll tidak menyusut (auto_shrink mati).
+- Perilaku adblock/updater/izin tidak berubah; pengaturan,
+  sesi, whitelist, dan toggle daftar pemilik tidak ter-reset.
+
 ## v0.1.0-milestone.3.1.1 — Perbaikan validasi unduhan daftar filter
 
 - **Bug (dilaporkan pemilik dari laptop, milestone 3.1)**: tiga

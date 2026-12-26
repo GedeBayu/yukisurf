@@ -1,5 +1,33 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.3.1.4 — Poles napas layout Pengaturan
+
+- **Hasil uji pemilik 3.1.3**: "bagus tapi bagian kiri terlalu
+  mepet" — screenshot kategori Umum fullscreen: sidebar + isi
+  sudah setinggi penuh dan ringkasan adblock di dasar sidebar,
+  tetapi sidebar rapat ke tepi jendela, tombol kategori hampir
+  selebar kartu, kolom kiri lebih sempit dibanding panel log,
+  dan daftar shortcut satu kolom longgar di separuh bawah
+  kartu. Log di screenshot menunjukkan 3.1.3 sudah versi
+  terbaru, adblock aktif 919.304 aturan/270 scriptlet.
+- **Napas ditambah konsisten semua kategori**: padding tepi
+  halaman 16->24 (kiri/kanan seimbang), sidebar 196->224,
+  celah antar kolom 12->16, padding dalam kartu 16->20,
+  supaya tombol kategori, ringkasan adblock, teks, dan
+  kontrol tidak mepet tepi kartu. Tabel filter tetap kolom
+  terkunci sejajar dan tidak kepotong.
+- **Kolom seimbang**: Umum dan Pembaruan 45:55 (sebelumnya
+  Umum 42:58); panel log tetap lega untuk baris panjang.
+- **Umum lebih padat**: daftar shortcut grid dua kolom dengan
+  kolom tombol terkunci 96px sejajar (kartu sempit <380px
+  kembali satu kolom); kalimat "Pengaturan tersimpan otomatis
+  dan tidak ter-reset saat aplikasi diperbarui" sekarang wrap
+  normal tanpa renggang aneh.
+- Tinggi penuh 3.1.3 dipertahankan persis; jendela
+  sempit/pendek tetap benar, kontrol tidak diregangkan.
+  Perilaku adblock/updater/izin tidak berubah; pengaturan,
+  sesi, whitelist, dan toggle daftar tidak ter-reset.
+
 ## v0.1.0-milestone.3.1.3 — Layout Pengaturan setinggi penuh
 
 - **Hasil uji pemilik 3.1.2**: terpasang di laptop, updater

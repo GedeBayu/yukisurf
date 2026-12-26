@@ -168,8 +168,22 @@ dan ditutup sebelum pindah modul berikutnya; jangan melompat.
 - [x] Pembaruan/Umum dua kolom dengan log mengembang, Data grid
       2x2, Izin situs panel penuh scroll internal, Adblock
       scroll internal setinggi penuh; sempit/pendek tetap benar
-- [ ] Konfirmasi layout di laptop pemilik (semua kategori
-      fullscreen + jendela kecil/pendek, tidak ada ruang kosong)
+- [x] Konfirmasi di laptop pemilik (2026-12-27): "bagus tapi
+      bagian kiri terlalu mepet"; log menunjukkan 3.1.3 sudah
+      terbaru, adblock aktif 919.304 aturan/270 scriptlet
+
+## Milestone 3.1.4 — Poles napas layout Pengaturan (selesai dibangun)
+
+- [x] Keluhan pemilik dari screenshot 3.1.3 kategori Umum:
+      sisi kiri sempit/mepet, kolom kiri lebih sempit dari
+      panel log, shortcut satu kolom longgar
+- [x] Padding halaman 16->24, sidebar 196->224, celah kolom
+      12->16, padding dalam kartu 16->20 (semua kategori)
+- [x] Umum/Pembaruan seimbang 45:55; shortcut grid dua kolom
+      kolom tombol terkunci; kalimat keterangan wrap normal
+- [x] Tinggi penuh 3.1.3 dipertahankan; sempit/pendek benar
+- [ ] Konfirmasi layout di laptop pemilik (Umum fullscreen +
+      kategori lain + jendela kecil, tidak ada yang mepet)
 
 ## Milestone 4 — Kebutuhan harian + tab tidur + Mode Beku
 

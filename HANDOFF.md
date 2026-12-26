@@ -36,7 +36,12 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   "terlalu banyak ruang kosong" vertikal — kategori jarang isi
   dua kolom/grid dengan log/panel mengembang menyerap sisa
   tinggi, ringkasan adblock di dasar sidebar tanpa nomor
-  versi), panel log, shortcut sisi shell, sinkronisasi
+  versi; sejak 3.1.4 napas layout ditambah — pemilik menilai
+  3.1.3 "bagus tapi bagian kiri terlalu mepet" — padding
+  halaman 24, sidebar 224, celah kolom 16, padding dalam
+  kartu Pengaturan 20 lewat `settings_card()`, kolom
+  Umum/Pembaruan 45:55, shortcut grid dua kolom; jangan
+  kembalikan angka mepet 16/196/12/16), panel log, shortcut sisi shell, sinkronisasi
   bounds/visibilitas controller. Panel egui (pengaturan/tab baru)
   menyembunyikan controller aktif untuk menghindari airspace;
   panel log mengecilkan bounds controller, bukan menyembunyikannya.

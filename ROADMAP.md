@@ -155,8 +155,21 @@ dan ditutup sebelum pindah modul berikutnya; jangan melompat.
       status | jumlah | tanggal); kontrol pembaruan/privasi dan
       aturan kustom berdampingan di kartu lebar; jarak baris log
       diperlega, label wrap eksplisit
-- [ ] Konfirmasi layout di laptop pemilik (fullscreen + jendela
-      kecil, semua kategori, scroll, salin log)
+- [x] Konfirmasi di laptop pemilik (2026-12-27): 3.1.2
+      terpasang, sudah versi terbaru, cek otomatis jalan;
+      keluhan ruang kosong vertikal diteruskan ke 3.1.3
+
+## Milestone 3.1.3 — Layout Pengaturan setinggi penuh (selesai dibangun)
+
+- [x] Keluhan pemilik dari screenshot 3.1.2: terlalu banyak
+      ruang kosong vertikal, panel menggantung di atas
+- [x] Sidebar + isi mengisi seluruh tinggi di bawah toolbar;
+      ringkasan adblock di dasar sidebar (tanpa nomor versi)
+- [x] Pembaruan/Umum dua kolom dengan log mengembang, Data grid
+      2x2, Izin situs panel penuh scroll internal, Adblock
+      scroll internal setinggi penuh; sempit/pendek tetap benar
+- [ ] Konfirmasi layout di laptop pemilik (semua kategori
+      fullscreen + jendela kecil/pendek, tidak ada ruang kosong)
 
 ## Milestone 4 — Kebutuhan harian + tab tidur + Mode Beku
 

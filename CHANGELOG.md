@@ -1,5 +1,32 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.3.1.3 — Layout Pengaturan setinggi penuh
+
+- **Hasil uji pemilik 3.1.2**: terpasang di laptop, updater
+  melaporkan sudah versi terbaru dan cek otomatis jalan;
+  keluhan: "terlalu banyak ruang kosong" — screenshot kategori
+  Pembaruan fullscreen menunjukkan sidebar dan kartu isi hanya
+  di atas, lebih dari separuh bawah jendela kosong. Lebar sudah
+  penuh, tinggi tidak dipakai.
+- **Perbaikan**: sidebar dan area isi sekarang mengisi seluruh
+  tinggi tersedia di bawah toolbar di kategori mana pun.
+  Sidebar setinggi penuh dengan ringkasan adblock nyata di
+  dasarnya (status, jumlah aturan, diblokir sesi ini, scriptlet;
+  tanpa nomor versi).
+- **Kategori jarang isi ditata ulang**: Pembaruan dua kolom
+  (kontrol + catatan rilis mengembang di kiri, Log pembaruan
+  setinggi penuh di kanan); Umum dua kolom (mesin pencari +
+  sesi/tampilan/shortcut di kiri, log diagnostik mengembang di
+  kanan); Data grid kartu info 2x2 setinggi penuh; Izin situs
+  panel penuh dengan daftar scroll internal. Adblock tetap
+  padat dengan scroll internal setinggi penuh.
+- Jendela sempit/pendek: kategori baris di atas, isi satu kolom
+  mengisi tinggi, log tetap mengembang; scroll hanya bila isi
+  memang melebihi tinggi. Kontrol tidak diregangkan — yang
+  mengembang panel/log/catatan.
+- Perilaku adblock/updater/izin tidak berubah; pengaturan,
+  sesi, whitelist, dan toggle daftar pemilik tidak ter-reset.
+
 ## v0.1.0-milestone.3.1.2 — Layout Pengaturan sidebar kategori
 
 - **Hasil uji pemilik 3.1.1**: 13 daftar aktif semua (919.304

@@ -11,7 +11,7 @@ Edge/Chrome dan update keamanan mesinnya diurus Microsoft.
 
 ## Status
 
-Milestone 3.1.2 — fondasi (shell, multi-tab, navigasi, session
+Milestone 3.1.3 — fondasi (shell, multi-tab, navigasi, session
 restore, pengaturan tersimpan, log diagnostik live, cek komponen
 web, copy-paste address bar + menu klik-kanan), updater dua klik di
 Pengaturan > Pembaruan, dan adblock maksimal: network blocking,
@@ -37,7 +37,14 @@ diblokir dalam sesi). Layout Pengaturan diperbaiki di 3.1.2:
 sidebar kategori (Umum/Adblock/Izin situs/Pembaruan/Data) +
 isi lebar penuh — pilihan pemilik dari tiga pilihan layout —
 menggantikan kartu sempit yang menyisakan separuh jendela
-kosong; daftar filter jadi tabel kolom terkunci. Iklan first-party tetap kucing-kucingan tanpa
+kosong; daftar filter jadi tabel kolom terkunci. Uji laptop
+3.1.2: terpasang dan sudah versi terbaru, tetapi pemilik
+melaporkan terlalu banyak ruang kosong vertikal (panel
+menggantung di atas, separuh bawah jendela kosong); 3.1.3
+membuat sidebar + isi mengisi seluruh tinggi jendela, kategori
+jarang isi (Pembaruan/Umum/Data/Izin situs) ditata dua kolom/
+grid dengan log dan panel mengembang mengisi sisa tinggi.
+Iklan first-party tetap kucing-kucingan tanpa
 jaminan 100%.
 CNAME uncloaking ditunda (ongkos latensi/privasi DNS); Mode Beku
 tetap milestone 4. Lihat [ROADMAP.md](ROADMAP.md).

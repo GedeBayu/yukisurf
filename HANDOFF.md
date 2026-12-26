@@ -31,7 +31,12 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   pilihan pemilik: Umum/Adblock/Izin situs/Pembaruan/Data, isi
   lebar penuh, sempit jadi baris tombol atas; jangan kunci lagi
   kartu Pengaturan ke lebar tetap 520 — itu menyisakan separuh
-  jendela kosong), panel log, shortcut sisi shell, sinkronisasi
+  jendela kosong; sejak 3.1.3 sidebar + isi juga wajib mengisi
+  SELURUH tinggi di bawah toolbar — keluhan pemilik 3.1.2
+  "terlalu banyak ruang kosong" vertikal — kategori jarang isi
+  dua kolom/grid dengan log/panel mengembang menyerap sisa
+  tinggi, ringkasan adblock di dasar sidebar tanpa nomor
+  versi), panel log, shortcut sisi shell, sinkronisasi
   bounds/visibilitas controller. Panel egui (pengaturan/tab baru)
   menyembunyikan controller aktif untuk menghindari airspace;
   panel log mengecilkan bounds controller, bukan menyembunyikannya.

@@ -18,17 +18,33 @@ use crate::theme;
 use crate::updater::{self, Release, UpdateEvent};
 use crate::web::{Engine, EventTx, Shortcut, TabView, WebEvent};
 
+/// Napas layout Pengaturan (milestone 3.1.4): pemilik menilai
+/// 3.1.3 "bagus tapi bagian kiri terlalu mepet", jadi padding
+/// halaman 16->24, sidebar 196->224, celah antar kolom 12->16,
+/// padding dalam kartu 16->20. Semua kategori memakai angka
+/// yang sama supaya konsisten.
+const SETTINGS_PAGE_PADDING: f32 = 24.0;
+const SETTINGS_GAP: f32 = 16.0;
+const SETTINGS_SIDEBAR_WIDTH: f32 = 224.0;
+const SETTINGS_CARD_PADDING: f32 = 20.0;
+
+/// Kartu Pengaturan dengan padding dalam lebih lega dari kartu
+/// biasa; lebar/tinggi dalam = ukuran kartu - 2*padding ini.
+fn settings_card() -> egui::Frame {
+    theme::glass_card().inner_margin(egui::Margin::same(SETTINGS_CARD_PADDING as i8))
+}
+
 /// Layout Pengaturan pilihan B (milestone 3.1.2, dipilih pemilik
 /// dari tiga pilihan): sidebar kategori tetap di kiri + isi kanan
 /// memakai sisa lebar penuh. Jendela sempit (<900): kategori jadi
 /// baris tombol di atas, isi satu kolom selebar jendela.
 /// Mengembalikan (lebar sidebar, lebar isi, ringkas?) termasuk
-/// padding halaman 16+16 dan celah sidebar-isi 12.
+/// padding halaman dan celah sidebar-isi.
 fn settings_layout(available_width: f32) -> (f32, f32, bool) {
-    let content = (available_width - 32.0).max(280.0);
+    let content = (available_width - SETTINGS_PAGE_PADDING * 2.0).max(280.0);
     if available_width >= 900.0 {
-        let sidebar = 196.0;
-        (sidebar, content - 12.0 - sidebar, false)
+        let sidebar = SETTINGS_SIDEBAR_WIDTH;
+        (sidebar, content - SETTINGS_GAP - sidebar, false)
     } else {
         (0.0, content, true)
     }
@@ -45,14 +61,14 @@ fn settings_body_height(available_height: f32, compact: bool) -> f32 {
     (available_height - chrome).max(200.0)
 }
 
-/// Bagi lebar isi jadi dua kolom (celah 12) bila tiap kolom
-/// minimal `min_each`; None = satu kolom bertumpuk.
+/// Bagi lebar isi jadi dua kolom (celah SETTINGS_GAP) bila tiap
+/// kolom minimal `min_each`; None = satu kolom bertumpuk.
 fn split_columns(content_width: f32, left_ratio: f32, min_each: f32) -> Option<(f32, f32)> {
-    if content_width < min_each * 2.0 + 12.0 {
+    if content_width < min_each * 2.0 + SETTINGS_GAP {
         return None;
     }
-    let left = ((content_width - 12.0) * left_ratio).max(min_each);
-    Some((left, content_width - 12.0 - left))
+    let left = ((content_width - SETTINGS_GAP) * left_ratio).max(min_each);
+    Some((left, content_width - SETTINGS_GAP - left))
 }
 
 /// Lebar kolom tabel daftar filter (toggle | nama | status |
@@ -1722,9 +1738,9 @@ impl YukiSurfApp {
         let body_height = settings_body_height(ui.available_height(), compact);
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            ui.add_space(16.0);
+            ui.add_space(SETTINGS_PAGE_PADDING);
             ui.vertical(|ui| {
-                ui.set_width((ui.available_width() - 16.0).max(280.0));
+                ui.set_width((ui.available_width() - SETTINGS_PAGE_PADDING).max(280.0));
                 ui.label(
                     egui::RichText::new("Pengaturan")
                         .size(24.0)
@@ -1750,7 +1766,7 @@ impl YukiSurfApp {
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| self.settings_sidebar(ui, sidebar_width, body_height),
                         );
-                        ui.add_space(12.0);
+                        ui.add_space(SETTINGS_GAP);
                         ui.allocate_ui_with_layout(
                             egui::vec2(content_width, body_height),
                             egui::Layout::top_down(egui::Align::Min),
@@ -1778,9 +1794,9 @@ impl YukiSurfApp {
         };
         let blocked = self.blocked_total_session;
         let scriptlets = self.adblock.scriptlet_count();
-        theme::glass_card().show(ui, |ui| {
-            ui.set_width((width - 32.0).max(120.0));
-            ui.set_min_height((height - 32.0).max(120.0));
+        settings_card().show(ui, |ui| {
+            ui.set_width((width - SETTINGS_CARD_PADDING * 2.0).max(120.0));
+            ui.set_min_height((height - SETTINGS_CARD_PADDING * 2.0).max(120.0));
             ui.spacing_mut().item_spacing.y = 6.0;
             for category in SettingsCategory::ALL {
                 let selected = self.settings_category == category;
@@ -1799,7 +1815,10 @@ impl YukiSurfApp {
                         egui::Stroke::NONE
                     });
                 if ui
-                    .add_sized([(width - 32.0).max(120.0), 36.0], button)
+                    .add_sized(
+                        [(width - SETTINGS_CARD_PADDING * 2.0).max(120.0), 36.0],
+                        button,
+                    )
                     .clicked()
                 {
                     self.settings_category = category;
@@ -1807,7 +1826,7 @@ impl YukiSurfApp {
             }
             // Ringkasan menempel di dasar sidebar setinggi penuh.
             let remaining = ui.available_height();
-            ui.add_space((remaining - 104.0).max(14.0));
+            ui.add_space((remaining - 108.0).max(14.0));
             ui.separator();
             ui.label(egui::RichText::new("Adblock").strong().small());
             ui.add(
@@ -1881,14 +1900,14 @@ impl YukiSurfApp {
     /// Kategori Izin situs: panel setinggi penuh, daftar keputusan
     /// scroll internal mengisi sisa tinggi.
     fn permissions_section(&mut self, ui: &mut egui::Ui, card_width: f32, height: f32) {
-        theme::glass_card().show(ui, |ui| {
-            ui.set_width((card_width - 32.0).max(200.0));
-            ui.set_min_height((height - 32.0).max(120.0));
+        settings_card().show(ui, |ui| {
+            ui.set_width((card_width - SETTINGS_CARD_PADDING * 2.0).max(200.0));
+            ui.set_min_height((height - SETTINGS_CARD_PADDING * 2.0).max(120.0));
             ui.label(egui::RichText::new("Izin situs tersimpan").strong());
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(
-                        "Izin kamera, mikrofon, lokasi, dan notifikasi                          ditanyakan per situs; tanpa jawaban dalam 60 detik                          ditolak dan dicatat di log. Keputusan \"selalu\"                          tersimpan di sini dan bisa dicabut kapan pun.",
+                        "Izin kamera, mikrofon, lokasi, dan notifikasi ditanyakan per situs; tanpa jawaban dalam 60 detik ditolak dan dicatat di log. Keputusan \"selalu\"                          tersimpan di sini dan bisa dicabut kapan pun.",
                     )
                     .small()
                     .color(theme::TEXT_DIM),
@@ -1936,9 +1955,9 @@ impl YukiSurfApp {
     /// mengembang mengisi sisa tinggi kartu.
     fn diagnostic_log_card(&mut self, ui: &mut egui::Ui, card_width: f32, height: f32) {
         let mut copy_log = false;
-        theme::glass_card().show(ui, |ui| {
-            ui.set_width((card_width - 32.0).max(200.0));
-            ui.set_min_height((height - 32.0).max(80.0));
+        settings_card().show(ui, |ui| {
+            ui.set_width((card_width - SETTINGS_CARD_PADDING * 2.0).max(200.0));
+            ui.set_min_height((height - SETTINGS_CARD_PADDING * 2.0).max(80.0));
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Log diagnostik").strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1965,32 +1984,34 @@ impl YukiSurfApp {
     /// pencari + sesi/tampilan, kanan log diagnostik mengembang.
     /// Sempit: bertumpuk, log menyerap sisa tinggi.
     fn general_section(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
-        match split_columns(width, 0.42, 300.0) {
+        match split_columns(width, 0.45, 300.0) {
             Some((left, right)) => {
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(
                         egui::vec2(left, height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            let first = theme::glass_card().show(ui, |ui| {
-                                ui.set_width((left - 32.0).max(200.0));
+                            let first = settings_card().show(ui, |ui| {
+                                ui.set_width((left - SETTINGS_CARD_PADDING * 2.0).max(200.0));
                                 ui.label(egui::RichText::new("Umum").strong());
                                 ui.add_space(4.0);
                                 self.search_engine_controls(ui);
                             });
-                            ui.add_space(12.0);
+                            ui.add_space(SETTINGS_GAP);
                             let second_height =
-                                (height - 12.0 - first.response.rect.height()).max(120.0);
-                            theme::glass_card().show(ui, |ui| {
-                                ui.set_width((left - 32.0).max(200.0));
-                                ui.set_min_height((second_height - 32.0).max(80.0));
+                                (height - SETTINGS_GAP - first.response.rect.height()).max(120.0);
+                            settings_card().show(ui, |ui| {
+                                ui.set_width((left - SETTINGS_CARD_PADDING * 2.0).max(200.0));
+                                ui.set_min_height(
+                                    (second_height - SETTINGS_CARD_PADDING * 2.0).max(80.0),
+                                );
                                 ui.label(egui::RichText::new("Sesi & tampilan").strong());
                                 ui.add_space(4.0);
                                 self.session_controls(ui);
                             });
                         },
                     );
-                    ui.add_space(12.0);
+                    ui.add_space(SETTINGS_GAP);
                     ui.allocate_ui_with_layout(
                         egui::vec2(right, height),
                         egui::Layout::top_down(egui::Align::Min),
@@ -2007,13 +2028,13 @@ impl YukiSurfApp {
                         .show(ui, |ui| {
                             ui.set_width(width);
                             self.general_controls_card(ui, width);
-                            ui.add_space(12.0);
+                            ui.add_space(SETTINGS_GAP);
                             self.diagnostic_log_card(ui, width, 260.0);
                         });
                 } else {
                     let first = self.general_controls_card(ui, width);
-                    ui.add_space(12.0);
-                    let log_height = (height - 12.0 - first).max(160.0);
+                    ui.add_space(SETTINGS_GAP);
+                    let log_height = (height - SETTINGS_GAP - first).max(160.0);
                     self.diagnostic_log_card(ui, width, log_height);
                 }
             }
@@ -2022,9 +2043,9 @@ impl YukiSurfApp {
 
     /// Kartu Umum satu kolom (sempit); mengembalikan tinggi kartu.
     fn general_controls_card(&mut self, ui: &mut egui::Ui, card_width: f32) -> f32 {
-        theme::glass_card()
+        settings_card()
             .show(ui, |ui| {
-                ui.set_width((card_width - 32.0).max(200.0));
+                ui.set_width((card_width - SETTINGS_CARD_PADDING * 2.0).max(200.0));
                 ui.label(egui::RichText::new("Umum").strong());
                 ui.add_space(4.0);
                 self.search_engine_controls(ui);
@@ -2084,7 +2105,7 @@ impl YukiSurfApp {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
-                    "Pengaturan tersimpan otomatis dan tidak ter-reset                      saat aplikasi diperbarui.",
+                    "Pengaturan tersimpan otomatis dan tidak ter-reset saat aplikasi diperbarui.",
                 )
                 .small()
                 .color(theme::TEXT_DIM),
@@ -2094,29 +2115,55 @@ impl YukiSurfApp {
         ui.add_space(10.0);
         ui.separator();
         ui.label(egui::RichText::new("Shortcut").strong().small());
-        for (keys, action) in [
+        ui.add_space(4.0);
+        // Grid dua kolom (3.1.4): kolom tombol terkunci sejajar
+        // di tiap sel, kartu tidak lagi separuh kosong di bawah.
+        // Kartu sempit (<380) kembali satu kolom.
+        let shortcuts = [
             ("Ctrl+T", "tab baru"),
             ("Ctrl+W", "tutup tab"),
             ("Ctrl+L", "fokus address bar"),
             ("Ctrl+R / F5", "muat ulang halaman"),
             ("Ctrl+Tab", "tab berikutnya"),
             ("Ctrl+1\u{2026}9", "lompat ke tab"),
-        ] {
-            ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(110.0, 18.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.label(
-                            egui::RichText::new(keys)
-                                .monospace()
-                                .small()
-                                .color(theme::ACCENT),
-                        );
-                    },
-                );
-                ui.label(egui::RichText::new(action).small().color(theme::TEXT_DIM));
-            });
+        ];
+        let cell = |ui: &mut egui::Ui, cell_width: f32, keys: &str, action: &str| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(cell_width, 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(96.0, 20.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                egui::RichText::new(keys)
+                                    .monospace()
+                                    .small()
+                                    .color(theme::ACCENT),
+                            );
+                        },
+                    );
+                    ui.label(egui::RichText::new(action).small().color(theme::TEXT_DIM));
+                },
+            );
+        };
+        let inner = ui.available_width();
+        if inner >= 380.0 {
+            let cell_width = (inner - SETTINGS_GAP) / 2.0;
+            for pair in shortcuts.chunks(2) {
+                ui.horizontal(|ui| {
+                    cell(ui, cell_width, pair[0].0, pair[0].1);
+                    ui.add_space(SETTINGS_GAP);
+                    if let Some(second) = pair.get(1) {
+                        cell(ui, cell_width, second.0, second.1);
+                    }
+                });
+            }
+        } else {
+            for (keys, action) in shortcuts {
+                cell(ui, inner, keys, action);
+            }
         }
         if changed {
             self.save_config();
@@ -2140,7 +2187,7 @@ impl YukiSurfApp {
                 "Folder data",
                 vec![
                     dir,
-                    "Semua data YukiSurf ada di folder ini; tidak ada                      yang dikirim ke mana pun oleh YukiSurf sendiri."
+                    "Semua data YukiSurf ada di folder ini; tidak ada yang dikirim ke mana pun oleh YukiSurf sendiri."
                         .to_string(),
                     "Berkas yang rusak dicadangkan ke *.corrupt.bak dan dicatat di log — tidak pernah di-reset diam-diam.".to_string(),
                 ],
@@ -2149,7 +2196,7 @@ impl YukiSurfApp {
                 "Mesin web",
                 vec![
                     runtime,
-                    "Halaman web dirender komponen web resmi Microsoft                      yang sudah ada di Windows; YukiSurf tidak                      menginstal apa pun otomatis."
+                    "Halaman web dirender komponen web resmi Microsoft yang sudah ada di Windows; YukiSurf tidak menginstal apa pun otomatis."
                         .to_string(),
                 ],
             ),
@@ -2166,7 +2213,7 @@ impl YukiSurfApp {
             (
                 "Izin & unduhan",
                 vec![
-                    "Izin kamera, mikrofon, lokasi, dan notifikasi                      ditanyakan per situs; tanpa jawaban ditolak dan                      dicatat di log."
+                    "Izin kamera, mikrofon, lokasi, dan notifikasi ditanyakan per situs; tanpa jawaban ditolak dan dicatat di log."
                         .to_string(),
                     "Keputusan \"selalu\" bisa dilihat dan dicabut di kategori Izin situs.".to_string(),
                     "Unduhan masuk ke folder Unduhan pengguna.".to_string(),
@@ -2175,9 +2222,9 @@ impl YukiSurfApp {
         ];
         let show_card = |ui: &mut egui::Ui, card_width: f32, card_height: f32, index: usize| {
             let (title, lines) = &cards[index];
-            theme::glass_card().show(ui, |ui| {
-                ui.set_width((card_width - 32.0).max(160.0));
-                ui.set_min_height((card_height - 32.0).max(60.0));
+            settings_card().show(ui, |ui| {
+                ui.set_width((card_width - SETTINGS_CARD_PADDING * 2.0).max(160.0));
+                ui.set_min_height((card_height - SETTINGS_CARD_PADDING * 2.0).max(60.0));
                 ui.label(egui::RichText::new(*title).strong());
                 ui.add_space(4.0);
                 for line in lines {
@@ -2190,24 +2237,24 @@ impl YukiSurfApp {
         };
         match split_columns(width, 0.5, 280.0) {
             Some((left, right)) => {
-                let card_height = ((height - 12.0) / 2.0).max(120.0);
+                let card_height = ((height - SETTINGS_GAP) / 2.0).max(120.0);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(
                         egui::vec2(left, height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             show_card(ui, left, card_height, 0);
-                            ui.add_space(12.0);
+                            ui.add_space(SETTINGS_GAP);
                             show_card(ui, left, card_height, 2);
                         },
                     );
-                    ui.add_space(12.0);
+                    ui.add_space(SETTINGS_GAP);
                     ui.allocate_ui_with_layout(
                         egui::vec2(right, height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             show_card(ui, right, card_height, 1);
-                            ui.add_space(12.0);
+                            ui.add_space(SETTINGS_GAP);
                             show_card(ui, right, card_height, 3);
                         },
                     );
@@ -2223,15 +2270,15 @@ impl YukiSurfApp {
                             ui.set_width(width);
                             for index in 0..4 {
                                 show_card(ui, width, 0.0, index);
-                                ui.add_space(12.0);
+                                ui.add_space(SETTINGS_GAP);
                             }
                         });
                 } else {
-                    let card_height = ((height - 36.0) / 4.0).max(100.0);
+                    let card_height = ((height - SETTINGS_GAP * 3.0) / 4.0).max(100.0);
                     for index in 0..4 {
                         show_card(ui, width, card_height, index);
                         if index < 3 {
-                            ui.add_space(12.0);
+                            ui.add_space(SETTINGS_GAP);
                         }
                     }
                 }
@@ -2397,9 +2444,9 @@ impl YukiSurfApp {
     /// Bagian Adblock di Pengaturan: toggle global, status daftar
     /// filter, tombol perbarui, log diblokir, atribusi lisensi.
     fn adblock_section(&mut self, ui: &mut egui::Ui, card_width: f32, height: f32) {
-        theme::glass_card().show(ui, |ui| {
-            ui.set_width((card_width - 32.0).max(200.0));
-            ui.set_min_height((height - 32.0).max(120.0));
+        settings_card().show(ui, |ui| {
+            ui.set_width((card_width - SETTINGS_CARD_PADDING * 2.0).max(200.0));
+            ui.set_min_height((height - SETTINGS_CARD_PADDING * 2.0).max(120.0));
             ui.label(egui::RichText::new("Adblock").strong());
             let mut enabled = self.config.adblock_enabled;
             if ui
@@ -2450,7 +2497,7 @@ impl YukiSurfApp {
             // Status per daftar + sumber scriptlet: tabel lebar
             // kolom terkunci (toggle | nama | status | jumlah |
             // tanggal) di kartu lebar, entri bertumpuk di sempit.
-            let inner_width = (card_width - 32.0).max(200.0);
+            let inner_width = (card_width - SETTINGS_CARD_PADDING * 2.0).max(200.0);
             let defs: Vec<&ListDef> = LISTS.iter().chain(SCRIPTLET_SOURCES.iter()).collect();
             match filter_table_columns(inner_width) {
                 Some((name_w, status_w, count_w, date_w)) => {
@@ -2504,13 +2551,13 @@ impl YukiSurfApp {
             // Kontrol pembaruan + privasi dan aturan kustom
             // berdampingan di kartu lebar supaya scroll pendek.
             if inner_width >= 760.0 {
-                let column_width = (inner_width - 12.0) / 2.0;
+                let column_width = (inner_width - SETTINGS_GAP) / 2.0;
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(column_width);
                         self.adblock_controls_section(ui);
                     });
-                    ui.add_space(12.0);
+                    ui.add_space(SETTINGS_GAP);
                     ui.vertical(|ui| {
                         ui.set_width(column_width);
                         self.user_rules_section(ui);
@@ -2524,7 +2571,7 @@ impl YukiSurfApp {
 
             ui.label(
                 egui::RichText::new(
-                    "Daftar filter dan sumber daya scriptlet diunduh dari sumber                      resminya dan disimpan di folder data (filters\\). Tombol di                      atas memperbarui keduanya. Pembaruan otomatis terjadwal menyusul.",
+                    "Daftar filter dan sumber daya scriptlet diunduh dari sumber resminya dan disimpan di folder data (filters\\). Tombol di atas memperbarui keduanya. Pembaruan otomatis terjadwal menyusul.",
                 )
                 .small()
                 .color(theme::TEXT_DIM),
@@ -2746,7 +2793,7 @@ impl YukiSurfApp {
         }
         ui.label(
             egui::RichText::new(
-                "Situs yang adblock-nya dimatikan (whitelist perisai) juga bebas dari                          pembersihan parameter dan cookie di atas. Cookie pihak ketiga hanya                          tidak dikirim; mesin web tidak menyediakan pemblokiran penyimpanannya.",
+                "Situs yang adblock-nya dimatikan (whitelist perisai) juga bebas dari pembersihan parameter dan cookie di atas. Cookie pihak ketiga hanya tidak dikirim; mesin web tidak menyediakan pemblokiran penyimpanannya.",
             )
             .small()
             .color(theme::TEXT_DIM),
@@ -3006,7 +3053,7 @@ impl YukiSurfApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(
-                        "Belum ada keputusan \"selalu\". Situs yang meminta                          kamera/mikrofon/lokasi/notifikasi akan ditanyakan                          dulu; pilihan \"selalu izinkan/tolak\" akan muncul                          di sini dan bisa dicabut.",
+                        "Belum ada keputusan \"selalu\". Situs yang meminta kamera/mikrofon/lokasi/notifikasi akan ditanyakan dulu; pilihan \"selalu izinkan/tolak\" akan muncul di sini dan bisa dicabut.",
                     )
                     .small()
                     .color(theme::TEXT_DIM),
@@ -3067,7 +3114,7 @@ impl YukiSurfApp {
     /// dan pasang — lengkap catatan rilis dan log pembaruan live.
     /// Nomor versi hanya tampil di bagian ini.
     fn update_section(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
-        match split_columns(width, 0.46, 320.0) {
+        match split_columns(width, 0.45, 320.0) {
             Some((left, right)) => {
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(
@@ -3075,7 +3122,7 @@ impl YukiSurfApp {
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| self.update_controls_card(ui, left, height),
                     );
-                    ui.add_space(12.0);
+                    ui.add_space(SETTINGS_GAP);
                     ui.allocate_ui_with_layout(
                         egui::vec2(right, height),
                         egui::Layout::top_down(egui::Align::Min),
@@ -3092,13 +3139,13 @@ impl YukiSurfApp {
                         .show(ui, |ui| {
                             ui.set_width(width);
                             self.update_controls_card(ui, width, 0.0);
-                            ui.add_space(12.0);
+                            ui.add_space(SETTINGS_GAP);
                             self.update_log_card(ui, width, 260.0);
                         });
                 } else {
                     let first = self.update_controls_card(ui, width, 0.0);
-                    ui.add_space(12.0);
-                    let log_height = (height - 12.0 - first).max(160.0);
+                    ui.add_space(SETTINGS_GAP);
+                    let log_height = (height - SETTINGS_GAP - first).max(160.0);
                     self.update_log_card(ui, width, log_height);
                 }
             }
@@ -3108,11 +3155,11 @@ impl YukiSurfApp {
     /// Kartu kontrol Pembaruan; catatan rilis mengembang mengisi
     /// sisa tinggi kartu. Mengembalikan tinggi kartu.
     fn update_controls_card(&mut self, ui: &mut egui::Ui, card_width: f32, height: f32) -> f32 {
-        theme::glass_card()
+        settings_card()
             .show(ui, |ui| {
-                ui.set_width((card_width - 32.0).max(200.0));
+                ui.set_width((card_width - SETTINGS_CARD_PADDING * 2.0).max(200.0));
                 if height > 0.0 {
-                    ui.set_min_height((height - 32.0).max(120.0));
+                    ui.set_min_height((height - SETTINGS_CARD_PADDING * 2.0).max(120.0));
                 }
                 ui.label(egui::RichText::new("Pembaruan").strong());
                 ui.label(
@@ -3187,7 +3234,7 @@ impl YukiSurfApp {
                     };
                     ui.add(
                         egui::ProgressBar::new(fraction)
-                            .desired_width((card_width - 32.0).max(200.0))
+                            .desired_width((card_width - SETTINGS_CARD_PADDING * 2.0).max(200.0))
                             .text(text),
                     );
                 }
@@ -3294,9 +3341,9 @@ impl YukiSurfApp {
     /// mengembang, scroll internal, auto-scroll ke bawah.
     fn update_log_card(&mut self, ui: &mut egui::Ui, card_width: f32, height: f32) {
         let mut copy_update_log = false;
-        theme::glass_card().show(ui, |ui| {
-            ui.set_width((card_width - 32.0).max(200.0));
-            ui.set_min_height((height - 32.0).max(80.0));
+        settings_card().show(ui, |ui| {
+            ui.set_width((card_width - SETTINGS_CARD_PADDING * 2.0).max(200.0));
+            ui.set_min_height((height - SETTINGS_CARD_PADDING * 2.0).max(80.0));
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Log pembaruan").strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3923,7 +3970,7 @@ fn select_all_address(ctx: &egui::Context, id: egui::Id, text: &str) {
 mod tests {
     use super::{
         filter_table_columns, settings_body_height, settings_layout, split_columns,
-        SettingsCategory,
+        SettingsCategory, SETTINGS_GAP, SETTINGS_PAGE_PADDING, SETTINGS_SIDEBAR_WIDTH,
     };
 
     #[test]
@@ -3932,7 +3979,12 @@ mod tests {
         // padding = lebar jendela, tidak ada separuh kosong.
         let (sidebar, content, compact) = settings_layout(1300.0);
         assert!(!compact);
-        assert!((sidebar + 12.0 + content + 32.0 - 1300.0).abs() < 0.5);
+        // Napas 3.1.4: padding halaman 24+24, sidebar 224,
+        // celah 16; total tetap persis lebar jendela.
+        assert_eq!(sidebar, SETTINGS_SIDEBAR_WIDTH);
+        assert!(
+            (sidebar + SETTINGS_GAP + content + SETTINGS_PAGE_PADDING * 2.0 - 1300.0).abs() < 0.5
+        );
         assert!(content > 1000.0);
     }
 
@@ -3940,7 +3992,7 @@ mod tests {
     fn settings_sidebar_narrow_window_compact_top_bar() {
         let (sidebar, content, compact) = settings_layout(800.0);
         assert!(compact && sidebar == 0.0);
-        assert!((content + 32.0 - 800.0).abs() < 0.5);
+        assert!((content + SETTINGS_PAGE_PADDING * 2.0 - 800.0).abs() < 0.5);
         let (_, content, compact) = settings_layout(320.0);
         assert!(compact && content >= 280.0);
     }
@@ -3975,17 +4027,17 @@ mod tests {
 
     #[test]
     fn settings_two_columns_fill_width_or_stack() {
-        // Pembaruan di isi fullscreen ±1060: dua kolom + celah
-        // = lebar penuh.
-        let (left, right) = split_columns(1060.0, 0.46, 320.0).unwrap();
-        assert!((left + 12.0 + right - 1060.0).abs() < 0.5);
-        assert!(left >= 320.0 && right >= 320.0);
-        // Umum/Data juga dua kolom di lebar penuh.
-        assert!(split_columns(1060.0, 0.42, 300.0).is_some());
-        assert!(split_columns(1060.0, 0.5, 280.0).is_some());
+        // Umum/Pembaruan di isi fullscreen 1012 (1300 - padding
+        // 48 - sidebar 224 - celah 16): kolom kiri 45% mendekati
+        // seimbang dengan log kanan 55%, total = lebar penuh.
+        let (left, right) = split_columns(1012.0, 0.45, 320.0).unwrap();
+        assert!((left + SETTINGS_GAP + right - 1012.0).abs() < 0.5);
+        assert!(left > 440.0 && right > left && right > 540.0);
+        assert!(split_columns(1012.0, 0.45, 300.0).is_some());
+        assert!(split_columns(1012.0, 0.5, 280.0).is_some());
         // Isi sempit bertumpuk satu kolom.
-        assert!(split_columns(640.0, 0.46, 320.0).is_none());
-        assert!(split_columns(768.0, 0.42, 300.0).is_some());
+        assert!(split_columns(640.0, 0.45, 320.0).is_none());
+        assert!(split_columns(768.0, 0.45, 300.0).is_some());
     }
 
     #[test]

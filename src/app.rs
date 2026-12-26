@@ -34,6 +34,27 @@ fn settings_layout(available_width: f32) -> (f32, f32, bool) {
     }
 }
 
+/// Tinggi area isi Pengaturan (sidebar + isi) supaya mengisi
+/// SELURUH tinggi tersedia di bawah toolbar: padding atas 14,
+/// judul 40, padding bawah 14; ringkas menambah baris kategori
+/// 44. Keluhan pemilik 3.1.2: panel menggantung di atas dan
+/// separuh bawah jendela kosong — jangan biarkan tinggi isi
+/// ditentukan isi kartu saja.
+fn settings_body_height(available_height: f32, compact: bool) -> f32 {
+    let chrome = 14.0 + 40.0 + 14.0 + if compact { 44.0 } else { 0.0 };
+    (available_height - chrome).max(200.0)
+}
+
+/// Bagi lebar isi jadi dua kolom (celah 12) bila tiap kolom
+/// minimal `min_each`; None = satu kolom bertumpuk.
+fn split_columns(content_width: f32, left_ratio: f32, min_each: f32) -> Option<(f32, f32)> {
+    if content_width < min_each * 2.0 + 12.0 {
+        return None;
+    }
+    let left = ((content_width - 12.0) * left_ratio).max(min_each);
+    Some((left, content_width - 12.0 - left))
+}
+
 /// Lebar kolom tabel daftar filter (toggle | nama | status |
 /// jumlah | tanggal) terkunci sejajar; nama mengambil sisa lebar
 /// supaya nama panjang AdGuard tidak kepotong. None = kartu
@@ -1696,6 +1717,9 @@ impl YukiSurfApp {
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         let (sidebar_width, content_width, compact) = settings_layout(ui.available_width());
+        // Tinggi badan dihitung dari tinggi tersedia supaya
+        // sidebar + isi mengisi sampai tepi bawah jendela.
+        let body_height = settings_body_height(ui.available_height(), compact);
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             ui.add_space(16.0);
@@ -1710,32 +1734,53 @@ impl YukiSurfApp {
                 ui.add_space(10.0);
                 if compact {
                     // Jendela sempit: kategori jadi baris tombol di
-                    // atas, isi satu kolom selebar jendela.
+                    // atas, isi satu kolom selebar jendela setinggi
+                    // sisa ruang.
                     self.settings_category_bar(ui);
                     ui.add_space(10.0);
-                    self.settings_content(ui, content_width);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(content_width, body_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.settings_content(ui, content_width, body_height),
+                    );
                 } else {
                     ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(sidebar_width);
-                            self.settings_sidebar(ui, sidebar_width);
-                        });
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(sidebar_width, body_height),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| self.settings_sidebar(ui, sidebar_width, body_height),
+                        );
                         ui.add_space(12.0);
-                        ui.vertical(|ui| {
-                            ui.set_width(content_width);
-                            self.settings_content(ui, content_width);
-                        });
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(content_width, body_height),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| self.settings_content(ui, content_width, body_height),
+                        );
                     });
                 }
             });
         });
     }
 
-    /// Sidebar kategori tetap (pilihan B): terpilih tersorot
-    /// aksen ice-blue, klik berpindah isi kanan.
-    fn settings_sidebar(&mut self, ui: &mut egui::Ui, width: f32) {
+    /// Sidebar kategori tetap (pilihan B) setinggi penuh: kategori
+    /// di atas, ringkasan adblock nyata di bawah (tanpa nomor
+    /// versi — versi hanya di kategori Pembaruan).
+    fn settings_sidebar(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
+        let total_rules: usize = self.filter_statuses.iter().map(|s| s.rule_count).sum();
+        let status = if !self.config.adblock_enabled {
+            "Mati (global)".to_string()
+        } else if self.filter_busy {
+            "Menyiapkan daftar…".to_string()
+        } else if self.adblock.has_engine() {
+            format!("Aktif · {total_rules} aturan")
+        } else {
+            "Belum aktif".to_string()
+        };
+        let blocked = self.blocked_total_session;
+        let scriptlets = self.adblock.scriptlet_count();
         theme::glass_card().show(ui, |ui| {
             ui.set_width((width - 32.0).max(120.0));
+            ui.set_min_height((height - 32.0).max(120.0));
             ui.spacing_mut().item_spacing.y = 6.0;
             for category in SettingsCategory::ALL {
                 let selected = self.settings_category == category;
@@ -1759,6 +1804,26 @@ impl YukiSurfApp {
                 {
                     self.settings_category = category;
                 }
+            }
+            // Ringkasan menempel di dasar sidebar setinggi penuh.
+            let remaining = ui.available_height();
+            ui.add_space((remaining - 104.0).max(14.0));
+            ui.separator();
+            ui.label(egui::RichText::new("Adblock").strong().small());
+            ui.add(
+                egui::Label::new(egui::RichText::new(status).small().color(theme::TEXT_DIM)).wrap(),
+            );
+            ui.label(
+                egui::RichText::new(format!("{blocked} diblokir sesi ini"))
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+            if scriptlets > 0 {
+                ui.label(
+                    egui::RichText::new(format!("Scriptlet {scriptlets} sumber daya"))
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
             }
         });
     }
@@ -1789,125 +1854,389 @@ impl YukiSurfApp {
         });
     }
 
-    /// Isi kategori terpilih, scroll sendiri selebar sisa jendela
-    /// (sidebar tetap terlihat saat isi di-scroll).
-    fn settings_content(&mut self, ui: &mut egui::Ui, content_width: f32) {
-        let height = ui.available_height().max(200.0);
-        egui::ScrollArea::vertical()
-            .id_salt("settings-content-scroll")
-            .auto_shrink([false, false])
-            .max_height(height)
-            .show(ui, |ui| {
-                ui.set_width(content_width);
-                ui.spacing_mut().item_spacing.y = 6.0;
-                match self.settings_category {
-                    SettingsCategory::General => self.general_section(ui, content_width),
-                    SettingsCategory::Adblock => self.adblock_section(ui, content_width),
-                    SettingsCategory::Permissions => {
-                        theme::glass_card().show(ui, |ui| {
-                            ui.set_width((content_width - 32.0).max(200.0));
-                            self.site_permissions_section(ui);
-                            ui.add_space(6.0);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(
-                                        "Izin kamera, mikrofon, lokasi, dan notifikasi                                          ditanyakan per situs; tanpa jawaban dalam 60 detik                                          ditolak dan dicatat di log.",
-                                    )
-                                    .small()
-                                    .color(theme::TEXT_DIM),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    }
-                    SettingsCategory::Update => self.update_section(ui, content_width),
-                    SettingsCategory::Data => self.data_section(ui, content_width),
-                }
-                ui.add_space(16.0);
-            });
-    }
-
-    fn general_section(&mut self, ui: &mut egui::Ui, card_width: f32) {
-        theme::glass_card().show(ui, |ui| {
-            ui.set_width((card_width - 32.0).max(200.0));
-            ui.label(egui::RichText::new("Umum").strong());
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new("Mesin pencari")
-                    .small()
-                    .color(theme::TEXT_DIM),
-            );
-            let mut changed = false;
-            ui.horizontal_wrapped(|ui| {
-                for engine in [
-                    SearchEngine::DuckDuckGo,
-                    SearchEngine::Google,
-                    SearchEngine::Bing,
-                ] {
-                    if ui
-                        .radio_value(&mut self.config.search_engine, engine, engine.label())
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                }
-            });
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .checkbox(
-                        &mut self.config.restore_session,
-                        "Pulihkan tab dari sesi sebelumnya saat dibuka",
-                    )
-                    .changed()
-                {
-                    changed = true;
-                }
-                if ui
-                    .checkbox(&mut self.config.log_open, "Tampilkan panel log")
-                    .changed()
-                {
-                    changed = true;
-                }
-            });
-            if changed {
-                self.save_config();
-                self.log_line("Pengaturan disimpan.".to_string());
+    /// Isi kategori terpilih selebar dan setinggi sisa jendela.
+    /// Kategori padat (Adblock) scroll internal; kategori jarang
+    /// isi ditata dua kolom dengan panel/log mengembang menyerap
+    /// sisa tinggi, bukan menggantung di atas.
+    fn settings_content(&mut self, ui: &mut egui::Ui, content_width: f32, height: f32) {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        match self.settings_category {
+            SettingsCategory::General => self.general_section(ui, content_width, height),
+            SettingsCategory::Adblock => {
+                egui::ScrollArea::vertical()
+                    .id_salt("settings-adblock-scroll")
+                    .auto_shrink([false, false])
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        ui.set_width(content_width);
+                        self.adblock_section(ui, content_width, height);
+                    });
             }
-        });
+            SettingsCategory::Permissions => self.permissions_section(ui, content_width, height),
+            SettingsCategory::Update => self.update_section(ui, content_width, height),
+            SettingsCategory::Data => self.data_section(ui, content_width, height),
+        }
     }
 
-    fn data_section(&mut self, ui: &mut egui::Ui, card_width: f32) {
+    /// Kategori Izin situs: panel setinggi penuh, daftar keputusan
+    /// scroll internal mengisi sisa tinggi.
+    fn permissions_section(&mut self, ui: &mut egui::Ui, card_width: f32, height: f32) {
         theme::glass_card().show(ui, |ui| {
             ui.set_width((card_width - 32.0).max(200.0));
-            ui.label(egui::RichText::new("Data").strong());
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!("Folder data: {}", self.store.dir.display()))
-                        .color(theme::TEXT_DIM)
-                        .small(),
-                )
-                .wrap(),
-            );
-            let status = match &self.runtime {
-                RuntimeState::Ready => "Mesin web: siap",
-                RuntimeState::Missing(_) => "Mesin web: komponen belum ditemukan",
-                RuntimeState::Failed(_) => "Mesin web: gagal dimulai (lihat log)",
-                RuntimeState::Unknown => "Mesin web: memeriksa…",
-            };
-            ui.label(egui::RichText::new(status).color(theme::TEXT_DIM).small());
+            ui.set_min_height((height - 32.0).max(120.0));
+            ui.label(egui::RichText::new("Izin situs tersimpan").strong());
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(
-                        "Izin kamera, mikrofon, lokasi, dan notifikasi ditanyakan \
-                         per situs; tanpa jawaban ditolak dan dicatat di log.",
+                        "Izin kamera, mikrofon, lokasi, dan notifikasi                          ditanyakan per situs; tanpa jawaban dalam 60 detik                          ditolak dan dicatat di log. Keputusan \"selalu\"                          tersimpan di sini dan bisa dicabut kapan pun.",
                     )
-                    .color(theme::TEXT_DIM)
-                    .small(),
+                    .small()
+                    .color(theme::TEXT_DIM),
                 )
                 .wrap(),
             );
+            ui.add_space(8.0);
+            let list_height = ui.available_height().max(80.0);
+            self.site_permissions_list(ui, list_height);
         });
+    }
+
+    /// Baris-baris log diagnostik (dipakai panel bawah + Umum).
+    fn diagnostic_log_lines(&self, ui: &mut egui::Ui, height: f32) {
+        egui::ScrollArea::vertical()
+            .id_salt("diagnostic-log-scroll")
+            .auto_shrink([false, false])
+            .max_height(height.max(60.0))
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                if self.log.is_empty() {
+                    ui.label(
+                        egui::RichText::new("Belum ada catatan.")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+                for line in &self.log {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(line)
+                                .monospace()
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        )
+                        .selectable(true)
+                        .wrap(),
+                    );
+                }
+            });
+    }
+
+    /// Kartu log diagnostik setinggi `height`: area log
+    /// mengembang mengisi sisa tinggi kartu.
+    fn diagnostic_log_card(&mut self, ui: &mut egui::Ui, card_width: f32, height: f32) {
+        let mut copy_log = false;
+        theme::glass_card().show(ui, |ui| {
+            ui.set_width((card_width - 32.0).max(200.0));
+            ui.set_min_height((height - 32.0).max(80.0));
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Log diagnostik").strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Bersihkan").clicked() {
+                        self.log.clear();
+                        self.log_line("Log dibersihkan dari panel (berkas log tetap ada).".into());
+                    }
+                    if ui.button("Salin log").clicked() {
+                        copy_log = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            let log_height = ui.available_height().max(60.0);
+            self.diagnostic_log_lines(ui, log_height);
+        });
+        if copy_log {
+            let text = self.log.join("\n");
+            self.copy_log(ui.ctx(), "Log diagnostik", text, false);
+        }
+    }
+
+    /// Kategori Umum: dua kolom setinggi penuh — kiri mesin
+    /// pencari + sesi/tampilan, kanan log diagnostik mengembang.
+    /// Sempit: bertumpuk, log menyerap sisa tinggi.
+    fn general_section(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
+        match split_columns(width, 0.42, 300.0) {
+            Some((left, right)) => {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left, height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            let first = theme::glass_card().show(ui, |ui| {
+                                ui.set_width((left - 32.0).max(200.0));
+                                ui.label(egui::RichText::new("Umum").strong());
+                                ui.add_space(4.0);
+                                self.search_engine_controls(ui);
+                            });
+                            ui.add_space(12.0);
+                            let second_height =
+                                (height - 12.0 - first.response.rect.height()).max(120.0);
+                            theme::glass_card().show(ui, |ui| {
+                                ui.set_width((left - 32.0).max(200.0));
+                                ui.set_min_height((second_height - 32.0).max(80.0));
+                                ui.label(egui::RichText::new("Sesi & tampilan").strong());
+                                ui.add_space(4.0);
+                                self.session_controls(ui);
+                            });
+                        },
+                    );
+                    ui.add_space(12.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(right, height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.diagnostic_log_card(ui, right, height),
+                    );
+                });
+            }
+            None => {
+                if height < 560.0 {
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings-general-scroll")
+                        .auto_shrink([false, false])
+                        .max_height(height)
+                        .show(ui, |ui| {
+                            ui.set_width(width);
+                            self.general_controls_card(ui, width);
+                            ui.add_space(12.0);
+                            self.diagnostic_log_card(ui, width, 260.0);
+                        });
+                } else {
+                    let first = self.general_controls_card(ui, width);
+                    ui.add_space(12.0);
+                    let log_height = (height - 12.0 - first).max(160.0);
+                    self.diagnostic_log_card(ui, width, log_height);
+                }
+            }
+        }
+    }
+
+    /// Kartu Umum satu kolom (sempit); mengembalikan tinggi kartu.
+    fn general_controls_card(&mut self, ui: &mut egui::Ui, card_width: f32) -> f32 {
+        theme::glass_card()
+            .show(ui, |ui| {
+                ui.set_width((card_width - 32.0).max(200.0));
+                ui.label(egui::RichText::new("Umum").strong());
+                ui.add_space(4.0);
+                self.search_engine_controls(ui);
+                ui.add_space(8.0);
+                self.session_controls(ui);
+            })
+            .response
+            .rect
+            .height()
+    }
+
+    fn search_engine_controls(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            egui::RichText::new("Mesin pencari")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            for engine in [
+                SearchEngine::DuckDuckGo,
+                SearchEngine::Google,
+                SearchEngine::Bing,
+            ] {
+                if ui
+                    .radio_value(&mut self.config.search_engine, engine, engine.label())
+                    .changed()
+                {
+                    changed = true;
+                }
+            }
+        });
+        if changed {
+            self.save_config();
+            self.log_line("Pengaturan disimpan.".to_string());
+        }
+    }
+
+    fn session_controls(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        if ui
+            .checkbox(
+                &mut self.config.restore_session,
+                "Pulihkan tab dari sesi sebelumnya saat dibuka",
+            )
+            .changed()
+        {
+            changed = true;
+        }
+        if ui
+            .checkbox(&mut self.config.log_open, "Tampilkan panel log")
+            .changed()
+        {
+            changed = true;
+        }
+        ui.add_space(6.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "Pengaturan tersimpan otomatis dan tidak ter-reset                      saat aplikasi diperbarui.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            )
+            .wrap(),
+        );
+        ui.add_space(10.0);
+        ui.separator();
+        ui.label(egui::RichText::new("Shortcut").strong().small());
+        for (keys, action) in [
+            ("Ctrl+T", "tab baru"),
+            ("Ctrl+W", "tutup tab"),
+            ("Ctrl+L", "fokus address bar"),
+            ("Ctrl+R / F5", "muat ulang halaman"),
+            ("Ctrl+Tab", "tab berikutnya"),
+            ("Ctrl+1\u{2026}9", "lompat ke tab"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(110.0, 18.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.label(
+                            egui::RichText::new(keys)
+                                .monospace()
+                                .small()
+                                .color(theme::ACCENT),
+                        );
+                    },
+                );
+                ui.label(egui::RichText::new(action).small().color(theme::TEXT_DIM));
+            });
+        }
+        if changed {
+            self.save_config();
+            self.log_line("Pengaturan disimpan.".to_string());
+        }
+    }
+
+    /// Kategori Data: grid kartu info setinggi penuh (2x2 di
+    /// lebar, bertumpuk mengisi tinggi di sempit).
+    fn data_section(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
+        let dir = self.store.dir.display().to_string();
+        let runtime = match &self.runtime {
+            RuntimeState::Ready => "Siap",
+            RuntimeState::Missing(_) => "Komponen belum ditemukan",
+            RuntimeState::Failed(_) => "Gagal dimulai (lihat log)",
+            RuntimeState::Unknown => "Memeriksa…",
+        }
+        .to_string();
+        let cards: [(&str, Vec<String>); 4] = [
+            (
+                "Folder data",
+                vec![
+                    dir,
+                    "Semua data YukiSurf ada di folder ini; tidak ada                      yang dikirim ke mana pun oleh YukiSurf sendiri."
+                        .to_string(),
+                    "Berkas yang rusak dicadangkan ke *.corrupt.bak dan dicatat di log — tidak pernah di-reset diam-diam.".to_string(),
+                ],
+            ),
+            (
+                "Mesin web",
+                vec![
+                    runtime,
+                    "Halaman web dirender komponen web resmi Microsoft                      yang sudah ada di Windows; YukiSurf tidak                      menginstal apa pun otomatis."
+                        .to_string(),
+                ],
+            ),
+            (
+                "Isi folder data",
+                vec![
+                    "config.json — pengaturan".to_string(),
+                    "session.json — tab sesi sebelumnya".to_string(),
+                    "profile/ — profil situs (cookie, cache)".to_string(),
+                    "filters/ — daftar filter + scriptlet unduhan".to_string(),
+                    "yukisurf.log — berkas log diagnostik".to_string(),
+                ],
+            ),
+            (
+                "Izin & unduhan",
+                vec![
+                    "Izin kamera, mikrofon, lokasi, dan notifikasi                      ditanyakan per situs; tanpa jawaban ditolak dan                      dicatat di log."
+                        .to_string(),
+                    "Keputusan \"selalu\" bisa dilihat dan dicabut di kategori Izin situs.".to_string(),
+                    "Unduhan masuk ke folder Unduhan pengguna.".to_string(),
+                ],
+            ),
+        ];
+        let show_card = |ui: &mut egui::Ui, card_width: f32, card_height: f32, index: usize| {
+            let (title, lines) = &cards[index];
+            theme::glass_card().show(ui, |ui| {
+                ui.set_width((card_width - 32.0).max(160.0));
+                ui.set_min_height((card_height - 32.0).max(60.0));
+                ui.label(egui::RichText::new(*title).strong());
+                ui.add_space(4.0);
+                for line in lines {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(line).small().color(theme::TEXT_DIM))
+                            .wrap(),
+                    );
+                }
+            });
+        };
+        match split_columns(width, 0.5, 280.0) {
+            Some((left, right)) => {
+                let card_height = ((height - 12.0) / 2.0).max(120.0);
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left, height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            show_card(ui, left, card_height, 0);
+                            ui.add_space(12.0);
+                            show_card(ui, left, card_height, 2);
+                        },
+                    );
+                    ui.add_space(12.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(right, height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            show_card(ui, right, card_height, 1);
+                            ui.add_space(12.0);
+                            show_card(ui, right, card_height, 3);
+                        },
+                    );
+                });
+            }
+            None => {
+                if height < 640.0 {
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings-data-scroll")
+                        .auto_shrink([false, false])
+                        .max_height(height)
+                        .show(ui, |ui| {
+                            ui.set_width(width);
+                            for index in 0..4 {
+                                show_card(ui, width, 0.0, index);
+                                ui.add_space(12.0);
+                            }
+                        });
+                } else {
+                    let card_height = ((height - 36.0) / 4.0).max(100.0);
+                    for index in 0..4 {
+                        show_card(ui, width, card_height, index);
+                        if index < 3 {
+                            ui.add_space(12.0);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Panel kecil perisai: status adblock situs aktif + toggle
@@ -2067,9 +2396,10 @@ impl YukiSurfApp {
 
     /// Bagian Adblock di Pengaturan: toggle global, status daftar
     /// filter, tombol perbarui, log diblokir, atribusi lisensi.
-    fn adblock_section(&mut self, ui: &mut egui::Ui, card_width: f32) {
+    fn adblock_section(&mut self, ui: &mut egui::Ui, card_width: f32, height: f32) {
         theme::glass_card().show(ui, |ui| {
             ui.set_width((card_width - 32.0).max(200.0));
+            ui.set_min_height((height - 32.0).max(120.0));
             ui.label(egui::RichText::new("Adblock").strong());
             let mut enabled = self.config.adblock_enabled;
             if ui
@@ -2669,39 +2999,52 @@ impl YukiSurfApp {
     }
 
     /// Keputusan izin "selalu" tersimpan, bisa dicabut.
-    fn site_permissions_section(&mut self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new("Izin situs tersimpan").strong());
+    /// Daftar keputusan izin tersimpan; scroll internal setinggi
+    /// `list_height` (keadaan kosong tetap di panel penuh).
+    fn site_permissions_list(&mut self, ui: &mut egui::Ui, list_height: f32) {
         if self.config.site_permissions.is_empty() {
-            ui.label(
-                egui::RichText::new(
-                    "Belum ada keputusan \"selalu\". Situs yang meminta kamera/mikrofon/lokasi/notifikasi akan ditanyakan dulu.",
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Belum ada keputusan \"selalu\". Situs yang meminta                          kamera/mikrofon/lokasi/notifikasi akan ditanyakan                          dulu; pilihan \"selalu izinkan/tolak\" akan muncul                          di sini dan bisa dicabut.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
                 )
-                .small()
-                .color(theme::TEXT_DIM),
+                .wrap(),
             );
             return;
         }
         let mut revoke: Option<usize> = None;
-        for (index, permission) in self.config.site_permissions.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} — {}: {}",
-                        permission.host,
-                        permission_kind_label(permission.kind),
-                        if permission.allow {
-                            "selalu izinkan"
-                        } else {
-                            "selalu tolak"
-                        }
-                    ))
-                    .small(),
-                );
-                if ui.button("Cabut").clicked() {
-                    revoke = Some(index);
+        egui::ScrollArea::vertical()
+            .id_salt("site-permissions-scroll")
+            .auto_shrink([false, false])
+            .max_height(list_height.max(60.0))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                for (index, permission) in self.config.site_permissions.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} — {}: {}",
+                                permission.host,
+                                permission_kind_label(permission.kind),
+                                if permission.allow {
+                                    "selalu izinkan"
+                                } else {
+                                    "selalu tolak"
+                                }
+                            ))
+                            .small(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Cabut").clicked() {
+                                revoke = Some(index);
+                            }
+                        });
+                    });
                 }
             });
-        }
         if let Some(index) = revoke {
             let removed = self.config.site_permissions.remove(index);
             self.adblock.set_site_permissions(
@@ -2723,122 +3066,237 @@ impl YukiSurfApp {
     /// Bagian Pembaruan: dua klik — Periksa pembaruan, lalu Unduh
     /// dan pasang — lengkap catatan rilis dan log pembaruan live.
     /// Nomor versi hanya tampil di bagian ini.
-    fn update_section(&mut self, ui: &mut egui::Ui, card_width: f32) {
-        theme::glass_card().show(ui, |ui| {
-            ui.set_width((card_width - 32.0).max(200.0));
-            ui.label(egui::RichText::new("Pembaruan").strong());
-            ui.label(
-                egui::RichText::new(format!("Versi saat ini: {}", updater::CURRENT_VERSION))
+    fn update_section(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
+        match split_columns(width, 0.46, 320.0) {
+            Some((left, right)) => {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left, height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.update_controls_card(ui, left, height),
+                    );
+                    ui.add_space(12.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(right, height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.update_log_card(ui, right, height),
+                    );
+                });
+            }
+            None => {
+                if height < 560.0 {
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings-update-scroll")
+                        .auto_shrink([false, false])
+                        .max_height(height)
+                        .show(ui, |ui| {
+                            ui.set_width(width);
+                            self.update_controls_card(ui, width, 0.0);
+                            ui.add_space(12.0);
+                            self.update_log_card(ui, width, 260.0);
+                        });
+                } else {
+                    let first = self.update_controls_card(ui, width, 0.0);
+                    ui.add_space(12.0);
+                    let log_height = (height - 12.0 - first).max(160.0);
+                    self.update_log_card(ui, width, log_height);
+                }
+            }
+        }
+    }
+
+    /// Kartu kontrol Pembaruan; catatan rilis mengembang mengisi
+    /// sisa tinggi kartu. Mengembalikan tinggi kartu.
+    fn update_controls_card(&mut self, ui: &mut egui::Ui, card_width: f32, height: f32) -> f32 {
+        theme::glass_card()
+            .show(ui, |ui| {
+                ui.set_width((card_width - 32.0).max(200.0));
+                if height > 0.0 {
+                    ui.set_min_height((height - 32.0).max(120.0));
+                }
+                ui.label(egui::RichText::new("Pembaruan").strong());
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Versi saat ini: {}",
+                        updater::CURRENT_VERSION
+                    ))
                     .small()
                     .color(theme::TEXT_DIM),
-            );
-            let mut auto = self.config.auto_update_check;
-            if ui
-                .checkbox(&mut auto, "Periksa pembaruan otomatis saat aplikasi dibuka")
-                .changed()
-            {
-                self.config.auto_update_check = auto;
-                self.save_config();
-                self.update_log_line(format!(
-                    "Periksa pembaruan otomatis saat dibuka: {}.",
-                    if auto { "menyala" } else { "mati" }
-                ));
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                // Klik pertama.
-                let check_enabled = !self.checking_update && !self.installing_update;
-                if ui
-                    .add_enabled(check_enabled, egui::Button::new("Periksa pembaruan"))
-                    .clicked()
-                {
-                    let ctx = ui.ctx().clone();
-                    self.start_update_check(&ctx, false);
-                }
-                // Klik kedua: hanya aktif bila ada versi lebih baru.
-                let install_enabled = self.update_available.is_some()
-                    && !self.installing_update
-                    && !self.checking_update;
-                if ui
-                    .add_enabled(install_enabled, egui::Button::new("Unduh dan pasang"))
-                    .clicked()
-                {
-                    let ctx = ui.ctx().clone();
-                    self.start_update_install(&ctx);
-                }
-                if self.checking_update {
-                    ui.add(egui::Spinner::new().size(16.0));
-                    ui.label(egui::RichText::new("Memeriksa…").color(theme::TEXT_DIM));
-                } else if self.installing_update {
-                    ui.add(egui::Spinner::new().size(16.0));
-                    ui.label(egui::RichText::new("Mengunduh dan memasang…").color(theme::TEXT_DIM));
-                }
-            });
-            if let Some((downloaded, total)) = self.update_progress {
-                let (fraction, text) = match total {
-                    Some(total) if total > 0 => (
-                        downloaded as f32 / total as f32,
-                        format!(
-                            "{:.2} / {:.2} MB",
-                            downloaded as f64 / 1_048_576.0,
-                            total as f64 / 1_048_576.0
-                        ),
-                    ),
-                    _ => (0.0, format!("{:.2} MB", downloaded as f64 / 1_048_576.0)),
-                };
-                ui.add(
-                    egui::ProgressBar::new(fraction)
-                        .desired_width((card_width - 32.0).max(200.0))
-                        .text(text),
                 );
-            }
-            if let Some(status) = &self.update_status {
-                ui.label(egui::RichText::new(status).color(theme::ACCENT));
-            }
-            if let Some(release) = self.update_available.clone() {
-                if let Some(body) = release.body.as_deref().filter(|b| !b.trim().is_empty()) {
-                    let label = if self.notes_expanded {
-                        "–  Sembunyikan catatan rilis"
-                    } else {
-                        "+  Catatan rilis"
-                    };
+                let mut auto = self.config.auto_update_check;
+                if ui
+                    .checkbox(&mut auto, "Periksa pembaruan otomatis saat aplikasi dibuka")
+                    .changed()
+                {
+                    self.config.auto_update_check = auto;
+                    self.save_config();
+                    self.update_log_line(format!(
+                        "Periksa pembaruan otomatis saat dibuka: {}.",
+                        if auto { "menyala" } else { "mati" }
+                    ));
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    // Klik pertama.
+                    let check_enabled = !self.checking_update && !self.installing_update;
                     if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new(label).small().color(theme::TEXT_DIM),
-                            )
-                            .fill(egui::Color32::TRANSPARENT)
-                            .stroke(egui::Stroke::NONE),
-                        )
+                        .add_enabled(check_enabled, egui::Button::new("Periksa pembaruan"))
                         .clicked()
                     {
-                        self.notes_expanded = !self.notes_expanded;
+                        let ctx = ui.ctx().clone();
+                        self.start_update_check(&ctx, false);
                     }
-                    if self.notes_expanded {
-                        egui::ScrollArea::vertical()
-                            .id_salt("release-notes-scroll")
-                            .max_height(180.0)
+                    // Klik kedua: hanya aktif bila ada versi lebih baru.
+                    let install_enabled = self.update_available.is_some()
+                        && !self.installing_update
+                        && !self.checking_update;
+                    if ui
+                        .add_enabled(install_enabled, egui::Button::new("Unduh dan pasang"))
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.start_update_install(&ctx);
+                    }
+                    if self.checking_update {
+                        ui.add(egui::Spinner::new().size(16.0));
+                        ui.label(
+                            egui::RichText::new("Memeriksa…").color(theme::TEXT_DIM),
+                        );
+                    } else if self.installing_update {
+                        ui.add(egui::Spinner::new().size(16.0));
+                        ui.label(
+                            egui::RichText::new("Mengunduh dan memasang…")
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                });
+                if let Some((downloaded, total)) = self.update_progress {
+                    let (fraction, text) = match total {
+                        Some(total) if total > 0 => (
+                            downloaded as f32 / total as f32,
+                            format!(
+                                "{:.2} / {:.2} MB",
+                                downloaded as f64 / 1_048_576.0,
+                                total as f64 / 1_048_576.0
+                            ),
+                        ),
+                        _ => (
+                            0.0,
+                            format!("{:.2} MB", downloaded as f64 / 1_048_576.0),
+                        ),
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .desired_width((card_width - 32.0).max(200.0))
+                            .text(text),
+                    );
+                }
+                if let Some(status) = &self.update_status {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(status).color(theme::ACCENT))
+                            .wrap(),
+                    );
+                }
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "Unduhan diverifikasi SHA-256 sebelum dipasang. \
+                             Tidak ada pembaruan diam-diam.",
+                        )
+                        .small()
+                        .color(theme::TEXT_DIM),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+                // Catatan rilis menyerap sisa tinggi kartu.
+                match self.update_available.clone() {
+                    Some(release) => {
+                        if let Some(body) =
+                            release.body.as_deref().filter(|b| !b.trim().is_empty())
+                        {
+                            let label = if self.notes_expanded {
+                                "–  Sembunyikan catatan rilis"
+                            } else {
+                                "+  Catatan rilis"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(label)
+                                            .small()
+                                            .color(theme::TEXT_DIM),
+                                    )
+                                    .fill(egui::Color32::TRANSPARENT)
+                                    .stroke(egui::Stroke::NONE),
+                                )
+                                .clicked()
+                            {
+                                self.notes_expanded = !self.notes_expanded;
+                            }
+                            if self.notes_expanded {
+                                let notes_height = ui.available_height().max(80.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("release-notes-scroll")
+                                    .auto_shrink([false, false])
+                                    .max_height(notes_height)
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(body)
+                                                    .small()
+                                                    .color(theme::TEXT_DIM),
+                                            )
+                                            .selectable(true)
+                                            .wrap(),
+                                        );
+                                    });
+                            }
+                        }
+                    }
+                    None => {
+                        ui.label(egui::RichText::new("Catatan rilis").strong().small());
+                        ui.add_space(4.0);
+                        // Sub-panel mengisi sisa tinggi kartu supaya
+                        // tidak ada kekosongan di dalam kartu.
+                        let panel_height = ui.available_height().max(60.0);
+                        egui::Frame::new()
+                            .fill(egui::Color32::from_rgba_unmultiplied(7, 13, 24, 160))
+                            .stroke(egui::Stroke::new(
+                                1.0,
+                                egui::Color32::from_rgba_unmultiplied(127, 212, 255, 40),
+                            ))
+                            .corner_radius(egui::CornerRadius::same(12))
+                            .inner_margin(egui::Margin::same(12))
                             .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.set_min_height((panel_height - 24.0).max(40.0));
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(body).small().color(theme::TEXT_DIM),
+                                        egui::RichText::new(
+                                            "Catatan rilis versi baru akan tampil di sini setelah pemeriksaan menemukan pembaruan.",
+                                        )
+                                        .small()
+                                        .color(theme::TEXT_DIM),
                                     )
-                                    .selectable(true),
+                                    .wrap(),
                                 );
                             });
                     }
                 }
-            }
-            ui.label(
-                egui::RichText::new(
-                    "Unduhan diverifikasi SHA-256 sebelum dipasang. \
-                     Tidak ada pembaruan diam-diam.",
-                )
-                .small()
-                .color(theme::TEXT_DIM),
-            );
-            ui.add_space(8.0);
-            let mut copy_update_log = false;
+            })
+            .response
+            .rect
+            .height()
+    }
+
+    /// Kartu Log pembaruan setinggi `height`: area log
+    /// mengembang, scroll internal, auto-scroll ke bawah.
+    fn update_log_card(&mut self, ui: &mut egui::Ui, card_width: f32, height: f32) {
+        let mut copy_update_log = false;
+        theme::glass_card().show(ui, |ui| {
+            ui.set_width((card_width - 32.0).max(200.0));
+            ui.set_min_height((height - 32.0).max(80.0));
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Log pembaruan").strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2851,13 +3309,12 @@ impl YukiSurfApp {
                     }
                 });
             });
-            if copy_update_log {
-                let text = self.update_log.join("\n");
-                self.copy_log(ui.ctx(), "Log pembaruan", text, true);
-            }
+            ui.add_space(4.0);
+            let log_height = ui.available_height().max(60.0);
             egui::ScrollArea::vertical()
                 .id_salt("update-log-scroll")
-                .max_height(170.0)
+                .auto_shrink([false, false])
+                .max_height(log_height)
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
@@ -2882,6 +3339,10 @@ impl YukiSurfApp {
                     }
                 });
         });
+        if copy_update_log {
+            let text = self.update_log.join("\n");
+            self.copy_log(ui.ctx(), "Log pembaruan", text, true);
+        }
     }
 
     fn runtime_missing_page(&mut self, ui: &mut egui::Ui, reason: &str) {
@@ -3460,7 +3921,10 @@ fn select_all_address(ctx: &egui::Context, id: egui::Id, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{filter_table_columns, settings_layout, SettingsCategory};
+    use super::{
+        filter_table_columns, settings_body_height, settings_layout, split_columns,
+        SettingsCategory,
+    };
 
     #[test]
     fn settings_sidebar_wide_window_content_uses_full_width() {
@@ -3490,6 +3954,38 @@ mod tests {
         assert!(filter_table_columns(620.0).is_some());
         assert!(filter_table_columns(520.0).is_none());
         assert!(filter_table_columns(300.0).is_none());
+    }
+
+    #[test]
+    fn settings_body_fills_available_height() {
+        // Jendela 720: area tengah ±644 setelah toolbar; badan
+        // Pengaturan + chrome (14+40+14) = tinggi tersedia persis,
+        // tidak ada kekosongan di bawah panel.
+        let body = settings_body_height(644.0, false);
+        assert!((body + 68.0 - 644.0).abs() < 0.5);
+        // Jendela 1080: area tengah ±1004.
+        let body = settings_body_height(1004.0, false);
+        assert!((body + 68.0 - 1004.0).abs() < 0.5);
+        // Ringkas menambah baris kategori 44.
+        let body = settings_body_height(644.0, true);
+        assert!((body + 68.0 + 44.0 - 644.0).abs() < 0.5);
+        // Jendela sangat pendek: lantai 200, isi scroll internal.
+        assert_eq!(settings_body_height(240.0, false), 200.0);
+    }
+
+    #[test]
+    fn settings_two_columns_fill_width_or_stack() {
+        // Pembaruan di isi fullscreen ±1060: dua kolom + celah
+        // = lebar penuh.
+        let (left, right) = split_columns(1060.0, 0.46, 320.0).unwrap();
+        assert!((left + 12.0 + right - 1060.0).abs() < 0.5);
+        assert!(left >= 320.0 && right >= 320.0);
+        // Umum/Data juga dua kolom di lebar penuh.
+        assert!(split_columns(1060.0, 0.42, 300.0).is_some());
+        assert!(split_columns(1060.0, 0.5, 280.0).is_some());
+        // Isi sempit bertumpuk satu kolom.
+        assert!(split_columns(640.0, 0.46, 320.0).is_none());
+        assert!(split_columns(768.0, 0.42, 300.0).is_some());
     }
 
     #[test]

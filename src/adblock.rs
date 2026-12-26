@@ -1148,18 +1148,110 @@ pub fn parse_list_header(text: &str) -> ListHeader {
     header
 }
 
-/// Teks daftar yang layak dipakai: tidak kosong, bukan halaman HTML
-/// error, dan mengandung cukup aturan.
-pub fn looks_like_filter_list(text: &str) -> bool {
+/// Bukti header daftar filter di 40 baris pertama: penanda
+/// `[Adblock Plus …]`/`[uBlock Origin …]` atau metadata
+/// `! Title:`/`! Checksum:`/`! Version:`/`! Expires:`.
+fn has_filter_list_header(text: &str) -> bool {
+    text.lines().take(40).any(|line| {
+        let line = line.trim();
+        if line.starts_with("[Adblock") || line.starts_with("[uBlock") {
+            return true;
+        }
+        let Some(rest) = line.strip_prefix('!') else {
+            return false;
+        };
+        let Some((key, value)) = rest.split_once(':') else {
+            return false;
+        };
+        !value.trim().is_empty()
+            && matches!(
+                key.trim().to_ascii_lowercase().as_str(),
+                "title" | "checksum" | "version" | "expires"
+            )
+    })
+}
+
+/// Baris terakhir teks tanpa newline akhir tampak utuh, bukan
+/// terpotong di tengah aturan. Komentar/header penutup diterima
+/// (mis. antiadblockfilters.txt berakhir `…txt ***`); baris aturan
+/// harus lolos `parse_filter` dan tidak berakhir karakter gantung
+/// (`,`, `\`, `$`, `(` tak seimbang, dst.). Unduhan yang benar-benar
+/// terpotong di jalur jaringan juga ditangkap pemeriksaan
+/// content-length di `download_text`; pemeriksaan ini menjaga
+/// salinan lokal dan server tanpa content-length.
+fn last_line_looks_complete(text: &str) -> bool {
+    let Some(last) = text.lines().last().map(str::trim) else {
+        return false;
+    };
+    if last.is_empty() || last.starts_with('!') || last.starts_with('[') {
+        return !last.is_empty();
+    }
+    if last.ends_with([',', '\\', '$', ':', '=', '(', '[', '{', '|', '^', '~']) {
+        // `^`/`|` bisa sah di akhir aturan network, jadi hanya
+        // tolak bila parse_filter juga menolaknya di bawah.
+        if !last.ends_with(['|', '^']) {
+            return false;
+        }
+    }
+    let opens = last.matches('(').count();
+    let closes = last.matches(')').count();
+    if opens != closes {
+        return false;
+    }
+    parse_filter(last, false, ParseOptions::default()).is_ok()
+}
+
+/// Validasi teks daftar filter; `Err` berisi alasan spesifik +
+/// ukuran byte agar kegagalan bisa didiagnosis dari log pengguna.
+///
+/// Catatan milestone 3.1.1: daftar sah TIDAK wajib berakhir
+/// newline — antiadblockfilters.txt dan daftar AdGuard (CRLF)
+/// berakhir tanpa newline dan sempat ditolak validasi lama di
+/// laptop pengguna. Pengganti pemeriksaan newline adalah header
+/// daftar, minimal 10 aturan, dan baris terakhir utuh (lihat
+/// `last_line_looks_complete`), di samping content-length yang
+/// sudah diperiksa `download_text`.
+pub fn validate_filter_list(text: &str) -> Result<(), String> {
+    let bytes = text.len();
     let trimmed = text.trim_start();
-    if trimmed.is_empty() || trimmed.starts_with('<') {
-        return false;
+    if trimmed.is_empty() {
+        return Err(format!("isi kosong ({bytes} byte)"));
     }
-    // Unduhan terpotong biasanya berakhir di tengah baris.
-    if !text.ends_with('\n') {
-        return false;
+    if trimmed.starts_with('<') {
+        return Err(format!(
+            "isi diawali '<', tampak seperti halaman HTML/error ({bytes} byte)"
+        ));
     }
-    count_rules(text) >= 10
+    if !has_filter_list_header(text) {
+        return Err(format!(
+            "tidak ada header daftar filter ([Adblock Plus…]/! Title:/! Checksum:) \
+             di 40 baris pertama ({bytes} byte)"
+        ));
+    }
+    let rules = count_rules(text);
+    if rules < 10 {
+        return Err(format!(
+            "hanya {rules} aturan, di bawah minimum 10 ({bytes} byte)"
+        ));
+    }
+    if !text.ends_with('\n') && !last_line_looks_complete(text) {
+        let last: String = text
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .chars()
+            .take(80)
+            .collect();
+        return Err(format!(
+            "baris terakhir tampak terpotong: {last:?} ({bytes} byte)"
+        ));
+    }
+    Ok(())
+}
+
+/// Teks daftar yang layak dipakai (lihat `validate_filter_list`).
+pub fn looks_like_filter_list(text: &str) -> bool {
+    validate_filter_list(text).is_ok()
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1222,6 +1314,11 @@ fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
     if status != 200 {
         return Err(format!("server menjawab HTTP {status}"));
     }
+    let expected_len = response
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
     let mut bytes = Vec::new();
     response
         .body_mut()
@@ -1229,6 +1326,14 @@ fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
         .take(8 * 1024 * 1024)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("membaca unduhan gagal: {e}"))?;
+    if let Some(expected) = expected_len {
+        if bytes.len() as u64 != expected {
+            return Err(format!(
+                "unduhan terpotong: {} dari {expected} byte",
+                bytes.len()
+            ));
+        }
+    }
     Ok(bytes)
 }
 
@@ -1294,8 +1399,10 @@ pub fn prepare(dir: &Path, options: &PrepareOptions, tx: &Sender<FilterEvent>) {
                 "Mengunduh daftar filter {} dari {}…",
                 def.name, def.url
             )));
-            match download_text(def.url) {
-                Ok(downloaded) if looks_like_filter_list(&downloaded) => {
+            match download_text(def.url)
+                .and_then(|downloaded| validate_filter_list(&downloaded).map(|()| downloaded))
+            {
+                Ok(downloaded) => {
                     if let Err(e) = store::write_atomic(&path, downloaded.as_bytes()) {
                         let _ = tx.send(FilterEvent::Log(format!(
                             "Daftar {} terunduh tapi gagal disimpan: {e}",
@@ -1315,23 +1422,12 @@ pub fn prepare(dir: &Path, options: &PrepareOptions, tx: &Sender<FilterEvent>) {
                     upsert_meta(&mut metas, def, &downloaded);
                     text = Some(downloaded);
                 }
-                Ok(_) => {
-                    let reason = "isi unduhan tidak tampak seperti daftar filter".to_string();
-                    let _ = tx.send(FilterEvent::Log(format!(
-                        "Unduhan daftar {} ditolak: {reason}.",
-                        def.name
-                    )));
-                    match existing {
-                        Some(old) => {
-                            statuses[index].state = ListState::Stale(reason);
-                            text = Some(old);
-                        }
-                        None => statuses[index].state = ListState::Failed(reason),
-                    }
-                }
                 Err(e) => {
+                    // Alasan spesifik (validasi maupun jaringan,
+                    // termasuk ukuran byte) masuk log agar bisa
+                    // didiagnosis dari log pengguna.
                     let _ = tx.send(FilterEvent::Log(format!(
-                        "Gagal mengunduh daftar {}: {e}",
+                        "Unduhan daftar {} ditolak/gagal: {e}",
                         def.name
                     )));
                     match existing {
@@ -1763,7 +1859,11 @@ fn prepare_redirect_resources(
             let manifest = download_text(scriptlets::UBO_REDIRECT_MANIFEST_URL)?;
             let entries = scriptlets::parse_redirect_manifest(&manifest);
             if entries.len() < 30 {
-                return Err(format!("manifest redirect hanya {} entri", entries.len()));
+                return Err(format!(
+                    "manifest redirect hanya {} entri ({} byte)",
+                    entries.len(),
+                    manifest.len()
+                ));
             }
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("gagal membuat folder {}: {e}", dir.display()))?;
@@ -1921,7 +2021,11 @@ fn download_ubo_scriptlets(ubo_dir: &Path) -> Result<Vec<(String, String)>, Stri
                 || text.contains("builtinScriptlets")
                 || text.contains("export "))
         {
-            return Err(format!("isi {path} tidak tampak seperti sumber scriptlet"));
+            return Err(format!(
+                "isi {path} tidak tampak seperti sumber scriptlet ({} byte, \
+                 tanpa penanda registerScriptlet/builtinScriptlets/export)",
+                text.len()
+            ));
         }
         for spec in scriptlets::import_specifiers(&text) {
             queue.push(scriptlets::resolve_import(&path, &spec));
@@ -2190,6 +2294,104 @@ mod tests {
         assert_eq!(count_rules(text), 2);
         assert!(!looks_like_filter_list("<html>error</html>"));
         assert!(!looks_like_filter_list(""));
+    }
+
+    /// Uji live 3.1.1: berkas unduhan sungguhan ketiga daftar yang
+    /// sempat ditolak (antiadblockfilters.txt, AdGuard 2.txt/3.txt)
+    /// harus lolos validasi. Jalankan manual:
+    /// `YUKISURF_LIVE_LISTS=/tmp/ys311 cargo test live_three -- --ignored --nocapture`
+    /// dengan berkas bernama antiadblockfilters.txt, 2.txt, 3.txt.
+    #[test]
+    #[ignore]
+    fn live_three_lists_without_trailing_newline_validate() {
+        let dir = std::env::var("YUKISURF_LIVE_LISTS").expect("YUKISURF_LIVE_LISTS");
+        for name in ["antiadblockfilters.txt", "2.txt", "3.txt"] {
+            let path = std::path::Path::new(&dir).join(name);
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.ends_with('\n'), "{name} ternyata berakhir newline");
+            validate_filter_list(&text).unwrap_or_else(|e| panic!("{name} ditolak: {e}"));
+            println!(
+                "{name}: {} byte, {} aturan, lolos",
+                text.len(),
+                count_rules(&text)
+            );
+        }
+    }
+
+    fn rules_fixture(header: &str, eol: &str, trailing_eol: bool) -> String {
+        let mut text = String::from(header);
+        for i in 0..12 {
+            text.push_str(&format!("||ads{i}.example.com^{eol}"));
+        }
+        if !trailing_eol {
+            // Buang EOL terakhir: daftar sah tanpa newline akhir.
+            while text.ends_with(['\n', '\r']) {
+                text.pop();
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn filter_list_without_trailing_newline_accepted() {
+        // antiadblockfilters.txt: header ABP, berakhir komentar
+        // penutup tanpa newline.
+        let mut anti_adblock = rules_fixture(
+            "[Adblock Plus 2.0]\n! Title: Adblock Warning Removal List\n\
+             ! Checksum: abcdef\n",
+            "\n",
+            true,
+        );
+        anti_adblock.push_str("! *** antiadblockfilters.txt ***");
+        assert!(
+            validate_filter_list(&anti_adblock).is_ok(),
+            "{anti_adblock:?}"
+        );
+
+        // AdGuard Base/Tracking: CRLF, baris aturan terakhir tanpa
+        // newline.
+        let adguard = rules_fixture(
+            "! Title: AdGuard Base filter\n! Checksum: abcdef\n",
+            "\r\n",
+            false,
+        );
+        assert!(!adguard.ends_with('\n'));
+        assert!(validate_filter_list(&adguard).is_ok());
+
+        // LF biasa, aturan terakhir tanpa newline.
+        let plain = rules_fixture("! Title: Contoh\n", "\n", false);
+        assert!(validate_filter_list(&plain).is_ok());
+    }
+
+    #[test]
+    fn filter_list_html_and_truncated_rejected() {
+        let html = "<!DOCTYPE html>\n<html><body>404 Not Found</body></html>\n";
+        let err = validate_filter_list(html).unwrap_err();
+        assert!(err.contains("HTML"), "{err}");
+        assert!(err.contains("byte"), "{err}");
+
+        // Terpotong di tengah opsi aturan, tanpa newline akhir.
+        let mut truncated = rules_fixture("! Title: Contoh\n", "\n", true);
+        truncated.push_str("||ads.example.com^$third-par");
+        let err = validate_filter_list(&truncated).unwrap_err();
+        assert!(err.contains("terpotong"), "{err}");
+
+        // Terpotong di tengah aturan kosmetik prosedural.
+        let mut truncated = rules_fixture("! Title: Contoh\n", "\n", true);
+        truncated.push_str("example.com##div:has-text(Iklan");
+        assert!(validate_filter_list(&truncated).is_err());
+
+        // Tanpa header daftar: JSON error berbaris banyak ditolak.
+        let json = "{\n\"error\": \"not found\",\n\"code\": 404,\n\"a\": 1,\n\
+                    \"b\": 2,\n\"c\": 3,\n\"d\": 4,\n\"e\": 5,\n\"f\": 6,\n\
+                    \"g\": 7,\n\"h\": 8,\n\"i\": 9,\n\"j\": 10\n}\n";
+        let err = validate_filter_list(json).unwrap_err();
+        assert!(err.contains("header"), "{err}");
+
+        // Header ada tapi aturan terlalu sedikit.
+        let few = "! Title: Kecil\n||ads.example.com^\n";
+        let err = validate_filter_list(few).unwrap_err();
+        assert!(err.contains("minimum 10"), "{err}");
     }
 
     #[test]

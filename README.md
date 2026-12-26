@@ -11,7 +11,7 @@ Edge/Chrome dan update keamanan mesinnya diurus Microsoft.
 
 ## Status
 
-Milestone 3.1 — fondasi (shell, multi-tab, navigasi, session
+Milestone 3.1.1 — fondasi (shell, multi-tab, navigasi, session
 restore, pengaturan tersimpan, log diagnostik live, cek komponen
 web, copy-paste address bar + menu klik-kanan), updater dua klik di
 Pengaturan > Pembaruan, dan adblock maksimal: network blocking,
@@ -26,7 +26,13 @@ dibundel karena lisensinya), lengkap status, toggle per daftar,
 atribusi, perisai + penghitung diblokir, toggle per situs, dan log
 diagnostik. Hasil uji pemilik milestone 3: YouTube 4/10, YouTube
 Music 3/10 (dari 7/10; Brave 2/10), Spotify 3/10 (dari 8/10) kena
-iklan. Iklan first-party tetap kucing-kucingan tanpa jaminan 100%.
+iklan. Uji laptop milestone 3.1: 10 daftar aktif (226.485 aturan),
+scriptlet 270 sumber daya, tetapi Adblock Warning Removal dan
+kedua daftar AdGuard gagal diunduh karena validasi lama menolak
+daftar sah yang tidak diakhiri newline; diperbaiki di 3.1.1
+(validasi header + baris terakhir utuh + alasan penolakan
+spesifik di log). Iklan first-party tetap kucing-kucingan tanpa
+jaminan 100%.
 CNAME uncloaking ditunda (ongkos latensi/privasi DNS); Mode Beku
 tetap milestone 4. Lihat [ROADMAP.md](ROADMAP.md).
 

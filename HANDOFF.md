@@ -61,8 +61,10 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
 - `src/adblock.rs` — adblock milestone 2+3+3.1: definisi 13
   daftar filter dan 3 sumber scriptlet/redirect + URL resmi,
   unduhan worker
-  thread ke `filters/` + `metadata.json`, validasi unduhan (bukan
-  HTML, tidak terpotong: content-length + baris terakhir utuh),
+  thread ke `filters/` + `metadata.json`, validasi unduhan
+  (`validate_filter_list`: header daftar + minimal 10 aturan +
+  baris terakhir utuh + content-length; alasan penolakan spesifik
+  + ukuran byte di log),
   cache kompilasi `engine.dat`/`engine.key` (hash isi daftar dan
   sumber daya; batal sendiri bila salah satunya berubah),
   `AdblockShared` (mesin, toggle global, whitelist host, URL
@@ -243,6 +245,18 @@ MATI: bisa merusak login embed; WebView2 tidak punya API blokir
 penyimpanan cookie pihak ketiga, jadi header Cookie dibuang di
 WebResourceRequested — label UI mengatakan apa adanya). Whitelist
 per situs mengecualikan pembersihan parameter/cookie.
+
+Milestone 3.1.1 memperbaiki validasi unduhan: di laptop pemilik
+10 daftar aktif (226.485 aturan, scriptlet 270 sumber daya) tetapi
+Adblock Warning Removal + AdGuard Base + AdGuard Tracking
+Protection gagal karena berkas resminya tidak diakhiri newline
+(antiadblockfilters.txt berakhir komentar penutup, AdGuard CRLF
+tanpa newline akhir) dan validasi lama mewajibkan `\n` akhir.
+Jangan kembalikan syarat newline itu; daftar sah lain bisa
+berakhir tanpa newline. Penggantinya header daftar + minimal 10
+aturan + baris terakhir utuh + content-length, dan penolakan
+mencatat alasan persis + ukuran byte. Konfirmasi ketiga daftar
+aktif di laptop pemilik masih menunggu.
 
 Jujur soal batas: iklan first-party (Spotify/YouTube) perang
 kucing-tikus, tidak ada jaminan 100%. Uji pemilik milestone 3:

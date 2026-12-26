@@ -126,6 +126,22 @@ dan ditutup sebelum pindah modul berikutnya; jangan melompat.
       request (ongkos latensi + privasi DNS); dinilai lagi setelah
       milestone 4
 
+## Milestone 3.1.1 — Perbaikan validasi unduhan daftar (selesai)
+
+- [x] Bug laptop pemilik di 3.1: Adblock Warning Removal +
+      AdGuard Base + AdGuard Tracking Protection gagal diunduh
+      ("isi unduhan tidak tampak seperti daftar filter") karena
+      berkas resminya tidak diakhiri newline dan validasi lama
+      mewajibkan `\n` akhir; 10 daftar lain aktif 226.485 aturan,
+      scriptlet 270 sumber daya
+- [x] Validasi baru: header daftar + minimal 10 aturan + baris
+      terakhir utuh + content-length; HTML/JSON error dan
+      unduhan terpotong tetap ditolak; alasan penolakan spesifik
+      + ukuran byte di log
+- [ ] Konfirmasi di laptop pemilik: update dua klik, tekan
+      "Perbarui daftar filter", ketiga daftar harus aktif
+      (AdGuard boleh dimatikan lagi sesudah terbukti bisa)
+
 ## Milestone 4 — Kebutuhan harian + tab tidur + Mode Beku
 
 - [ ] Bookmark, history, download manager, find in page, zoom

@@ -1,5 +1,32 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.3.1.1 — Perbaikan validasi unduhan daftar filter
+
+- **Bug (dilaporkan pemilik dari laptop, milestone 3.1)**: tiga
+  daftar gagal diunduh dengan status "gagal: isi unduhan tidak
+  tampak seperti daftar filter" — Adblock Warning Removal
+  (anti-adblock), AdGuard Base, AdGuard Tracking Protection —
+  padahal 10 daftar lain aktif (226.485 aturan) dan scriptlet 270
+  sumber daya. Akar masalah: ketiga berkas resmi itu tidak
+  diakhiri newline (antiadblockfilters.txt berakhir komentar
+  penutup; daftar AdGuard CRLF dengan baris terakhir tanpa
+  newline), dan validasi anti-terpotong lama menolak teks yang
+  tidak berakhir `\n`.
+- **Perbaikan**: validasi tidak lagi mewajibkan newline akhir.
+  Penggantinya: header daftar (`[Adblock Plus…]`/`! Title:`/
+  `! Checksum:`) di 40 baris pertama, minimal 10 aturan, dan
+  baris terakhir utuh (komentar penutup atau aturan yang lolos
+  parse mesin), di samping pemeriksaan content-length yang sudah
+  ada. Halaman HTML/error, JSON error, dan unduhan yang
+  benar-benar terpotong di tengah aturan tetap ditolak.
+- **Log spesifik**: penolakan unduhan kini mencatat alasan persis
+  + ukuran byte (juga untuk sumber scriptlet/redirect), supaya
+  kegagalan berikutnya bisa didiagnosis dari log. Unduhan biner
+  redirect kini ikut memeriksa content-length.
+- Uji: fixture ketiga daftar (tanpa newline akhir, CRLF) diterima,
+  fixture HTML/terpotong ditolak, dan unduhan sungguhan ketiga URL
+  resmi lolos validasi.
+
 ## v0.1.0-milestone.3.1 — Tutup modul adblock + penguatan maksimal
 
 - **Element picker**: tombol "Sembunyikan elemen" di panel perisai;

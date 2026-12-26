@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::adblock::{
-    host_matches, host_of, AdblockShared, FilterEvent, ListState, ListStatus, LISTS,
-    SCRIPTLET_SOURCES,
+    blocked_log_key, build_picker_selector, filter_update_due, host_matches, host_of, now_unix,
+    strip_tracking_params, validate_custom_rule, AdblockShared, BlockedLog, FilterEvent, ListState,
+    ListStatus, PrepareOptions, LISTS, SCRIPTLET_SOURCES,
 };
 use crate::address::{fallback_title, resolve_input, SearchEngine, NEW_TAB_URL};
-use crate::store::{Config, Session, SessionTab, Store};
+use crate::store::{Config, CustomRule, Session, SessionTab, SitePermission, Store};
 use crate::theme;
 use crate::updater::{self, Release, UpdateEvent};
 use crate::web::{Engine, EventTx, Shortcut, TabView, WebEvent};
@@ -116,10 +117,29 @@ pub struct YukiSurfApp {
     filter_rx: Option<Receiver<FilterEvent>>,
     filter_statuses: Vec<ListStatus>,
     filter_busy: bool,
+    filter_force_pending: bool,
     filter_error: Option<String>,
-    blocked_log: Vec<String>,
+    blocked_log: BlockedLog,
     blocked_total_session: u64,
     attribution_expanded: bool,
+    // Milestone 3.1.
+    custom_rule_input: String,
+    custom_rule_error: Option<String>,
+    rules_expanded: bool,
+    picker_pending: Option<(u64, String, String)>,
+    permission_queue: Vec<PendingPermission>,
+    last_filter_schedule_check: Instant,
+}
+
+/// Permintaan izin situs yang menunggu jawaban pengguna.
+struct PendingPermission {
+    tab_id: u64,
+    req_id: u64,
+    kind_code: i32,
+    kind: String,
+    host: String,
+    uri: String,
+    since: Instant,
 }
 
 impl YukiSurfApp {
@@ -133,6 +153,17 @@ impl YukiSurfApp {
             config.adblock_enabled,
             config.adblock_whitelist.clone(),
         ));
+        adblock.set_privacy(
+            config.strip_tracking_params,
+            config.block_third_party_cookies,
+        );
+        adblock.set_site_permissions(
+            config
+                .site_permissions
+                .iter()
+                .map(|p| (p.host.clone(), p.kind, p.allow))
+                .collect(),
+        );
 
         let mut app = YukiSurfApp {
             store,
@@ -170,10 +201,17 @@ impl YukiSurfApp {
                 .map(ListStatus::unknown)
                 .collect(),
             filter_busy: false,
+            filter_force_pending: false,
             filter_error: None,
-            blocked_log: Vec::new(),
+            blocked_log: BlockedLog::default(),
             blocked_total_session: 0,
             attribution_expanded: false,
+            custom_rule_input: String::new(),
+            custom_rule_error: None,
+            rules_expanded: false,
+            picker_pending: None,
+            permission_queue: Vec::new(),
+            last_filter_schedule_check: Instant::now(),
         };
         for note in notes.into_iter().chain(config_notes).chain(session_notes) {
             app.log_line(note);
@@ -402,6 +440,7 @@ impl YukiSurfApp {
             return;
         }
         self.filter_busy = true;
+        self.filter_force_pending = force_update;
         self.filter_error = None;
         if force_update {
             self.log_line("Memperbarui daftar filter dari sumbernya…".to_string());
@@ -410,16 +449,48 @@ impl YukiSurfApp {
         self.filter_rx = Some(rx);
         let dir = self.store.dir.clone();
         let ctx = ctx.clone();
+        let options = PrepareOptions {
+            force_update,
+            disabled_lists: self.config.disabled_lists.clone(),
+            user_rules: self
+                .config
+                .custom_rules
+                .iter()
+                .filter(|r| r.enabled)
+                .map(|r| r.rule.clone())
+                .chain(self.config.picker_rules.iter().cloned())
+                .collect(),
+        };
         let spawned = std::thread::Builder::new()
             .name("yukisurf-filters".into())
             .spawn(move || {
-                crate::adblock::prepare(&dir, force_update, &tx);
+                crate::adblock::prepare(&dir, &options, &tx);
                 ctx.request_repaint();
             });
         if let Err(e) = spawned {
             self.filter_busy = false;
             self.filter_error = Some(format!("Gagal memulai penyiapan adblock: {e}"));
             self.log_line(format!("Gagal memulai penyiapan adblock: {e}"));
+        }
+    }
+
+    /// Auto-update daftar filter (milestone 3.1): bila toggle
+    /// menyala dan pembaruan terakhir >24 jam, perbarui di latar
+    /// belakang. Mesin lama tetap jalan selama unduhan, jadi
+    /// pemutaran tidak terganggu.
+    fn maybe_auto_update_filters(&mut self, ctx: &egui::Context) {
+        if !self.config.filter_auto_update || self.filter_busy {
+            return;
+        }
+        if self.last_filter_schedule_check.elapsed() < Duration::from_secs(60) {
+            return;
+        }
+        self.last_filter_schedule_check = Instant::now();
+        if filter_update_due(self.config.filter_last_update_unix, now_unix()) {
+            self.log_line(
+                "Pembaruan otomatis daftar filter + scriptlet dimulai (>24 jam).".to_string(),
+            );
+            self.start_filter_prepare(ctx, true);
         }
     }
 
@@ -439,6 +510,16 @@ impl YukiSurfApp {
                         Ok((engine, statuses, fn_names, scriptlet_count)) => {
                             self.filter_statuses = statuses;
                             self.filter_error = None;
+                            if self.filter_force_pending {
+                                self.config.filter_last_update_unix = now_unix();
+                                self.config.filter_last_update_label = crate::store::timestamp();
+                                self.save_config();
+                            }
+                            self.filter_force_pending = false;
+                            // Cek jadwal auto-update segera sesudah
+                            // mesin pertama siap.
+                            self.last_filter_schedule_check =
+                                Instant::now() - Duration::from_secs(61);
                             self.adblock.set_engine(engine, fn_names, scriptlet_count);
                             self.log_line(
                                 "Mesin adblock terpasang; muat ulang halaman yang                                  sudah terbuka agar perlindungan penuh berlaku."
@@ -448,6 +529,7 @@ impl YukiSurfApp {
                         Err((message, statuses)) => {
                             self.filter_statuses = statuses;
                             self.filter_error = Some(message);
+                            self.filter_force_pending = false;
                         }
                     }
                 }
@@ -475,9 +557,11 @@ impl YukiSurfApp {
             short_url,
             kind
         );
-        // Log diblokir dibatasi 300 baris terakhir; log utama hanya
-        // menerima ringkasan per halaman agar berkas tidak banjir.
-        push_capped(&mut self.blocked_log, line, 300);
+        // Log diblokir dibatasi 300 baris terakhir dan baris
+        // berulang digabung dengan hitungan ×N (milestone 3.1);
+        // log utama hanya menerima ringkasan per halaman.
+        let key = blocked_log_key(source_host, url, kind);
+        self.blocked_log.push(&key, line, 300);
     }
 
     fn save_config(&mut self) {
@@ -611,6 +695,20 @@ impl YukiSurfApp {
     }
 
     fn navigate_tab(&mut self, index: usize, url: &str) {
+        // Lapisan privasi: parameter pelacak dibuang dari navigasi
+        // utama juga (kecuali situs di-whitelist adblock).
+        let cleaned;
+        let url = if self.config.strip_tracking_params && self.adblock.site_enabled(&host_of(url)) {
+            match strip_tracking_params(url) {
+                Some(clean) => {
+                    cleaned = clean;
+                    &cleaned
+                }
+                None => url,
+            }
+        } else {
+            url
+        };
         if !self.ensure_view(index) {
             self.log_line(format!("Navigasi ditunda, mesin web belum siap: {url}"));
             return;
@@ -766,9 +864,44 @@ impl YukiSurfApp {
                     self.new_tab(Some(url));
                 }
                 WebEvent::PermissionDenied { kind, uri, .. } => {
+                    self.log_line(format!("Izin ditolak: {kind} diminta {uri}"));
+                }
+                WebEvent::PermissionRequest {
+                    id,
+                    req_id,
+                    kind_code,
+                    kind,
+                    host,
+                    uri,
+                } => {
                     self.log_line(format!(
-                        "Izin ditolak (bawaan milestone ini): {kind} diminta {uri}"
+                        "Situs {host} meminta izin {kind}; menunggu jawaban pengguna."
                     ));
+                    self.permission_queue.push(PendingPermission {
+                        tab_id: id,
+                        req_id,
+                        kind_code,
+                        kind,
+                        host,
+                        uri,
+                        since: Instant::now(),
+                    });
+                }
+                WebEvent::PickerPicked {
+                    id,
+                    host,
+                    node,
+                    ancestors,
+                } => {
+                    let selector = build_picker_selector(&node, &ancestors);
+                    self.log_line(format!(
+                        "Element picker memilih {host}##{selector} (pratinjau tersembunyi)."
+                    ));
+                    self.picker_pending = Some((id, host, selector));
+                }
+                WebEvent::PickerCancelled { .. } => {
+                    self.log_line("Element picker dibatalkan (Esc).".to_string());
+                    self.picker_pending = None;
                 }
                 WebEvent::Download { message, .. } => {
                     self.log_line(message);
@@ -832,6 +965,74 @@ impl YukiSurfApp {
         }
     }
 
+    /// Jawab permintaan izin terdepan. `remember` menyimpan
+    /// keputusan "selalu" per host; tanpa itu hanya sekali ini.
+    fn resolve_permission(&mut self, allow: bool, remember: bool) {
+        if self.permission_queue.is_empty() {
+            return;
+        }
+        let pending = self.permission_queue.remove(0);
+        let answered = self
+            .engine
+            .as_ref()
+            .map(|engine| engine.resolve_permission(pending.req_id, allow))
+            .unwrap_or(false);
+        if remember {
+            self.config
+                .site_permissions
+                .retain(|p| !(p.kind == pending.kind_code && host_matches(&pending.host, &p.host)));
+            self.config.site_permissions.push(SitePermission {
+                host: pending.host.clone(),
+                kind: pending.kind_code,
+                allow,
+            });
+            self.adblock.set_site_permissions(
+                self.config
+                    .site_permissions
+                    .iter()
+                    .map(|p| (p.host.clone(), p.kind, p.allow))
+                    .collect(),
+            );
+            self.save_config();
+        }
+        self.log_line(format!(
+            "Izin {} untuk {}: {}{}.{}",
+            pending.kind,
+            pending.host,
+            if allow { "diizinkan" } else { "ditolak" },
+            if remember {
+                " (selalu, tersimpan)"
+            } else {
+                " (sekali ini)"
+            },
+            if answered {
+                ""
+            } else {
+                " Catatan: permintaan sudah tidak menunggu (halaman mungkin berpindah)."
+            }
+        ));
+    }
+
+    /// Panel izin yang diabaikan >60 detik ditolak otomatis supaya
+    /// halaman tidak menggantung.
+    fn expire_permissions(&mut self) {
+        while self
+            .permission_queue
+            .first()
+            .map(|p| p.since.elapsed() >= Duration::from_secs(60))
+            .unwrap_or(false)
+        {
+            let pending = self.permission_queue.remove(0);
+            if let Some(engine) = self.engine.as_ref() {
+                engine.resolve_permission(pending.req_id, false);
+            }
+            self.log_line(format!(
+                "Izin {} untuk {} ditolak otomatis: panel tidak dijawab dalam 60 detik.",
+                pending.kind, pending.host
+            ));
+        }
+    }
+
     fn init_engine_if_needed(&mut self, ctx: &egui::Context) {
         if matches!(self.runtime, RuntimeState::Unknown) {
             match Engine::runtime_version() {
@@ -860,6 +1061,22 @@ impl YukiSurfApp {
                 Ok(engine) => {
                     self.engine = Some(engine);
                     self.log_line("Mesin web terinisialisasi.".to_string());
+                    if let Some(engine) = self.engine.as_ref() {
+                        match engine.set_tracking_prevention(self.config.tracking_prevention_strict)
+                        {
+                            Ok(()) => self.log_line(format!(
+                                "Tracking prevention: {}.",
+                                if self.config.tracking_prevention_strict {
+                                    "ketat"
+                                } else {
+                                    "seimbang (bawaan)"
+                                }
+                            )),
+                            Err(e) => {
+                                self.log_line(format!("Tracking prevention gagal diterapkan: {e}"))
+                            }
+                        }
+                    }
                     // Muat tab aktif hasil restore sekarang; tab lain malas.
                     let active = self.active;
                     if !self.tabs[active].is_new_tab()
@@ -1229,6 +1446,162 @@ impl YukiSurfApp {
         });
     }
 
+    /// Panel pilihan izin situs (milestone 3.1). Default tetap
+    /// menolak yang sensitif: tanpa jawaban 60 detik = tolak.
+    fn permission_card(&mut self, ui: &mut egui::Ui) {
+        let Some(pending) = self.permission_queue.first() else {
+            return;
+        };
+        let (kind, host, uri, tab_id) = (
+            pending.kind.clone(),
+            pending.host.clone(),
+            pending.uri.clone(),
+            pending.tab_id,
+        );
+        let tab_title = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.title.clone())
+            .unwrap_or_default();
+        let queued = self.permission_queue.len();
+        ui.add_space(60.0);
+        ui.vertical_centered(|ui| {
+            theme::glass_card().show(ui, |ui| {
+                ui.set_width(460.0);
+                ui.label(
+                    egui::RichText::new("Permintaan izin situs")
+                        .strong()
+                        .size(18.0),
+                );
+                ui.label(
+                    egui::RichText::new(format!("{host} meminta izin {kind}."))
+                        .color(theme::TEXT),
+                );
+                if !tab_title.is_empty() {
+                    ui.label(
+                        egui::RichText::new(format!("Tab: {tab_title}"))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&uri).small().color(theme::TEXT_DIM),
+                    )
+                    .truncate(),
+                );
+                if queued > 1 {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Ada {} permintaan lain menunggu sesudah ini.",
+                            queued - 1
+                        ))
+                        .small()
+                        .color(theme::TEXT_DIM),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Izinkan sekali").clicked() {
+                        self.resolve_permission(true, false);
+                    }
+                    if ui.button("Selalu izinkan").clicked() {
+                        self.resolve_permission(true, true);
+                    }
+                    if ui.button("Tolak").clicked() {
+                        self.resolve_permission(false, false);
+                    }
+                    if ui.button("Selalu tolak").clicked() {
+                        self.resolve_permission(false, true);
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Keputusan \"selalu\" tersimpan per situs dan bisa dicabut                          di Pengaturan. Tanpa jawaban dalam 60 detik, izin ditolak.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+            });
+        });
+    }
+
+    /// Konfirmasi element picker: elemen sudah tersembunyi sebagai
+    /// pratinjau; Simpan menjadikannya aturan permanen per situs.
+    fn picker_card(&mut self, ui: &mut egui::Ui) {
+        let Some((tab_id, host, selector)) = self.picker_pending.clone() else {
+            return;
+        };
+        ui.add_space(60.0);
+        ui.vertical_centered(|ui| {
+            theme::glass_card().show(ui, |ui| {
+                ui.set_width(460.0);
+                ui.label(
+                    egui::RichText::new("Sembunyikan elemen ini?")
+                        .strong()
+                        .size(18.0),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Elemen di {host} sudah disembunyikan sebagai pratinjau."
+                    ))
+                    .color(theme::TEXT_DIM),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{host}##{selector}"))
+                            .monospace()
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    )
+                    .selectable(true),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Simpan").clicked() {
+                        let rule = format!("{host}##{selector}");
+                        if self.config.picker_rules.contains(&rule) {
+                            self.log_line(format!(
+                                "Aturan picker sudah ada, tidak didobel: {rule}"
+                            ));
+                        } else {
+                            self.config.picker_rules.push(rule.clone());
+                            self.save_config();
+                            self.log_line(format!("Aturan picker disimpan: {rule}"));
+                        }
+                        if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
+                            if let Some(view) = tab.view.as_ref() {
+                                view.picker_cleanup(false);
+                            }
+                        }
+                        self.picker_pending = None;
+                        let ctx = ui.ctx().clone();
+                        self.start_filter_prepare(&ctx, false);
+                    }
+                    if ui.button("Batal").clicked() {
+                        if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
+                            if let Some(view) = tab.view.as_ref() {
+                                view.picker_cleanup(true);
+                            }
+                        }
+                        self.log_line(
+                            "Element picker dibatalkan; elemen ditampilkan lagi.".to_string(),
+                        );
+                        self.picker_pending = None;
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Aturan tersimpan bisa dilihat/dihapus di Pengaturan > Adblock.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+            });
+        });
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical()
             .id_salt("settings-scroll")
@@ -1310,8 +1683,8 @@ impl YukiSurfApp {
                             ui.label(egui::RichText::new(status).color(theme::TEXT_DIM).small());
                             ui.label(
                                 egui::RichText::new(
-                                    "Izin kamera, mikrofon, lokasi, dan notifikasi saat ini \
-                                     ditolak secara bawaan dan dicatat di log.",
+                                    "Izin kamera, mikrofon, lokasi, dan notifikasi ditanyakan \
+                                     per situs; tanpa jawaban ditolak dan dicatat di log.",
                                 )
                                 .color(theme::TEXT_DIM)
                                 .small(),
@@ -1438,6 +1811,22 @@ impl YukiSurfApp {
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                self.adblock.site_enabled(&host),
+                                egui::Button::new("Sembunyikan elemen"),
+                            )
+                            .clicked()
+                        {
+                            self.panel = Panel::None;
+                            if let Some(view) = self.tabs[self.active].view.as_ref() {
+                                view.start_picker();
+                                view.focus();
+                            }
+                            self.log_line(format!(
+                                "Element picker dimulai di {host}: klik elemen yang mau disembunyikan."
+                            ));
+                        }
                         if ui.button("Muat ulang halaman").clicked() {
                             if let Some(view) = self.tabs[self.active].view.as_ref() {
                                 view.reload();
@@ -1516,16 +1905,56 @@ impl YukiSurfApp {
             // Status per daftar + sumber scriptlet:
             // nama | keadaan | aturan/sumber daya | diperbarui.
             egui::Grid::new("filter-status-grid")
-                .num_columns(4)
+                .num_columns(5)
                 .spacing([10.0, 3.0])
                 .show(ui, |ui| {
                     for def in LISTS.iter().chain(SCRIPTLET_SOURCES.iter()) {
-                        let status = self.filter_statuses.iter().find(|s| s.id == def.id);
-                        ui.label(egui::RichText::new(def.name).small());
-                        let state_text = match status.map(|s| &s.state) {
+                        let status = self.filter_statuses.iter().find(|s| s.id == def.id).cloned();
+                        let is_list = LISTS.iter().any(|d| d.id == def.id);
+                        if is_list {
+                            let mut list_on =
+                                !self.config.disabled_lists.iter().any(|id| id == def.id);
+                            if ui
+                                .add_enabled(
+                                    !self.filter_busy,
+                                    egui::Checkbox::new(&mut list_on, ""),
+                                )
+                                .on_hover_text("Aktifkan daftar ini")
+                                .changed()
+                            {
+                                if list_on {
+                                    self.config.disabled_lists.retain(|id| id != def.id);
+                                    self.log_line(format!(
+                                        "Daftar filter {} dinyalakan.",
+                                        def.name
+                                    ));
+                                } else {
+                                    self.config.disabled_lists.push(def.id.to_string());
+                                    self.log_line(format!(
+                                        "Daftar filter {} dimatikan.",
+                                        def.name
+                                    ));
+                                }
+                                self.save_config();
+                                let ctx = ui.ctx().clone();
+                                self.start_filter_prepare(&ctx, false);
+                            }
+                        } else {
+                            ui.label("");
+                        }
+                        ui.label(
+                            egui::RichText::new(if def.default_enabled {
+                                def.name.to_string()
+                            } else {
+                                format!("{} (bawaan mati)", def.name)
+                            })
+                            .small(),
+                        );
+                        let state_text = match status.as_ref().map(|s| &s.state) {
                             Some(ListState::Active) => "aktif".to_string(),
                             Some(ListState::Downloading) => "mengunduh…".to_string(),
                             Some(ListState::Unknown) => "belum diunduh".to_string(),
+                            Some(ListState::Disabled) => "mati (pilihanmu)".to_string(),
                             Some(ListState::Failed(reason)) => format!("gagal: {reason}"),
                             Some(ListState::Stale(reason)) => {
                                 format!("salinan lama (unduh gagal: {reason})")
@@ -1537,8 +1966,8 @@ impl YukiSurfApp {
                                 .small()
                                 .color(theme::TEXT_DIM),
                         );
-                        let rules = status.map(|s| s.rule_count).unwrap_or(0);
-                        let note = status.map(|s| s.note.clone()).unwrap_or_default();
+                        let rules = status.as_ref().map(|s| s.rule_count).unwrap_or(0);
+                        let note = status.as_ref().map(|s| s.note.clone()).unwrap_or_default();
                         ui.label(
                             egui::RichText::new(if !note.is_empty() {
                                 note
@@ -1551,6 +1980,7 @@ impl YukiSurfApp {
                             .color(theme::TEXT_DIM),
                         );
                         let updated = status
+                            .as_ref()
                             .and_then(|s| s.updated_at.clone())
                             .map(|t| t.split(' ').next().unwrap_or("").to_string())
                             .unwrap_or_else(|| "—".to_string());
@@ -1576,6 +2006,107 @@ impl YukiSurfApp {
                     ui.add(egui::Spinner::new().size(16.0));
                 }
             });
+            let mut auto_filters = self.config.filter_auto_update;
+            if ui
+                .checkbox(
+                    &mut auto_filters,
+                    "Perbarui daftar filter + scriptlet otomatis (bila >24 jam)",
+                )
+                .changed()
+            {
+                self.config.filter_auto_update = auto_filters;
+                self.save_config();
+                self.log_line(format!(
+                    "Pembaruan otomatis daftar filter: {}.",
+                    if auto_filters { "menyala" } else { "mati" }
+                ));
+                self.last_filter_schedule_check = Instant::now() - Duration::from_secs(61);
+            }
+            ui.label(
+                egui::RichText::new(if self.config.filter_last_update_label.is_empty() {
+                    "Pembaruan daftar terakhir: belum tercatat.".to_string()
+                } else {
+                    format!(
+                        "Pembaruan daftar terakhir: {}.",
+                        self.config.filter_last_update_label
+                    )
+                })
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("Privasi").strong());
+            let mut strict = self.config.tracking_prevention_strict;
+            if ui
+                .checkbox(&mut strict, "Tracking prevention ketat")
+                .changed()
+            {
+                self.config.tracking_prevention_strict = strict;
+                self.save_config();
+                match self
+                    .engine
+                    .as_ref()
+                    .map(|engine| engine.set_tracking_prevention(strict))
+                {
+                    Some(Ok(())) => self.log_line(format!(
+                        "Tracking prevention: {}.",
+                        if strict { "ketat" } else { "seimbang (bawaan)" }
+                    )),
+                    Some(Err(e)) => {
+                        self.log_line(format!("Tracking prevention gagal diterapkan: {e}"))
+                    }
+                    None => self.log_line(
+                        "Tracking prevention disimpan; berlaku saat mesin web siap.".to_string(),
+                    ),
+                }
+            }
+            let mut strip_params = self.config.strip_tracking_params;
+            if ui
+                .checkbox(
+                    &mut strip_params,
+                    "Buang parameter pelacak URL (utm_*, fbclid, gclid, ...)",
+                )
+                .changed()
+            {
+                self.config.strip_tracking_params = strip_params;
+                self.adblock.set_privacy(
+                    strip_params,
+                    self.config.block_third_party_cookies,
+                );
+                self.save_config();
+                self.log_line(format!(
+                    "Pembersihan parameter pelacak URL: {}.",
+                    if strip_params { "menyala" } else { "mati" }
+                ));
+            }
+            let mut block_cookies = self.config.block_third_party_cookies;
+            if ui
+                .checkbox(
+                    &mut block_cookies,
+                    "Jangan kirim cookie pihak ketiga (bisa merusak login embed)",
+                )
+                .changed()
+            {
+                self.config.block_third_party_cookies = block_cookies;
+                self.adblock
+                    .set_privacy(self.config.strip_tracking_params, block_cookies);
+                self.save_config();
+                self.log_line(format!(
+                    "Cookie pihak ketiga tidak dikirim: {}.",
+                    if block_cookies { "menyala" } else { "mati" }
+                ));
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Situs yang adblock-nya dimatikan (whitelist perisai) juga bebas dari                          pembersihan parameter dan cookie di atas. Cookie pihak ketiga hanya                          tidak dikirim; mesin web tidak menyediakan pemblokiran penyimpanannya.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+            ui.add_space(6.0);
+            self.user_rules_section(ui);
+            ui.add_space(6.0);
+            self.site_permissions_section(ui);
             ui.label(
                 egui::RichText::new(
                     "Daftar filter dan sumber daya scriptlet diunduh dari sumber                      resminya dan disimpan di folder data (filters\\). Tombol di                      atas memperbarui keduanya. Pembaruan otomatis terjadwal menyusul.",
@@ -1613,12 +2144,12 @@ impl YukiSurfApp {
                 });
             });
             if copy_blocked_log {
-                let text = self.blocked_log.join("\n");
+                let text = self.blocked_log.lines.join("\n");
                 self.copy_log(ui.ctx(), "Log request diblokir", text, false);
             }
             if self.config.blocked_log_open {
                 ui.label(
-                    egui::RichText::new("300 baris terakhir; yang lebih lama dibuang.")
+                    egui::RichText::new("300 baris terakhir; baris berulang digabung dengan hitungan ×N.")
                         .small()
                         .color(theme::TEXT_DIM),
                 );
@@ -1627,14 +2158,14 @@ impl YukiSurfApp {
                     .max_height(170.0)
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        if self.blocked_log.is_empty() {
+                        if self.blocked_log.lines.is_empty() {
                             ui.label(
                                 egui::RichText::new("Belum ada request yang diblokir.")
                                     .small()
                                     .color(theme::TEXT_DIM),
                             );
                         }
-                        for line in &self.blocked_log {
+                        for line in &self.blocked_log.lines {
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(line)
@@ -1687,6 +2218,182 @@ impl YukiSurfApp {
                 );
             }
         });
+    }
+
+    /// Aturan kustom + aturan element picker (milestone 3.1):
+    /// tambah dengan validasi, aktif/nonaktif, hapus; berlaku
+    /// langsung dengan memuat ulang mesin tanpa restart.
+    fn user_rules_section(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("Aturan kustom & element picker").strong());
+        ui.horizontal(|ui| {
+            let response = ui.add_sized(
+                [360.0, 28.0],
+                egui::TextEdit::singleline(&mut self.custom_rule_input)
+                    .hint_text("mis. ||iklan.example.com^ atau detik.com##.banner"),
+            );
+            let submit = ui.button("Tambah aturan").clicked()
+                || (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            if submit {
+                match validate_custom_rule(&self.custom_rule_input) {
+                    Ok(rule) => {
+                        if self.config.custom_rules.iter().any(|r| r.rule == rule) {
+                            self.custom_rule_error = Some("Aturan itu sudah ada.".to_string());
+                            self.log_line(format!("Aturan kustom ditolak (sudah ada): {rule}"));
+                        } else {
+                            self.config.custom_rules.push(CustomRule {
+                                rule: rule.clone(),
+                                enabled: true,
+                            });
+                            self.custom_rule_input.clear();
+                            self.custom_rule_error = None;
+                            self.save_config();
+                            self.log_line(format!("Aturan kustom ditambahkan: {rule}"));
+                            let ctx = ui.ctx().clone();
+                            self.start_filter_prepare(&ctx, false);
+                        }
+                    }
+                    Err(reason) => {
+                        self.custom_rule_error = Some(format!("Ditolak: {reason}"));
+                        self.log_line(format!(
+                            "Aturan kustom ditolak: {:?} — {reason}",
+                            self.custom_rule_input.trim()
+                        ));
+                    }
+                }
+            }
+        });
+        if let Some(error) = &self.custom_rule_error {
+            ui.label(egui::RichText::new(error).small().color(theme::WARN));
+        }
+        let label = if self.rules_expanded {
+            "–  Daftar aturan pengguna"
+        } else {
+            "+  Daftar aturan pengguna"
+        };
+        if ui
+            .add(
+                egui::Button::new(egui::RichText::new(label).small().color(theme::TEXT_DIM))
+                    .fill(egui::Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::NONE),
+            )
+            .clicked()
+        {
+            self.rules_expanded = !self.rules_expanded;
+        }
+        if !self.rules_expanded {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} aturan kustom, {} aturan picker tersimpan.",
+                    self.config.custom_rules.len(),
+                    self.config.picker_rules.len()
+                ))
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+            return;
+        }
+        let mut reload_engine = false;
+        let mut delete_custom: Option<usize> = None;
+        for (index, rule) in self.config.custom_rules.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut rule.enabled, "").changed() {
+                    reload_engine = true;
+                }
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&rule.rule).monospace().small())
+                        .truncate(),
+                );
+                if ui.button("Hapus").clicked() {
+                    delete_custom = Some(index);
+                }
+            });
+        }
+        if let Some(index) = delete_custom {
+            let removed = self.config.custom_rules.remove(index);
+            self.log_line(format!("Aturan kustom dihapus: {}", removed.rule));
+            reload_engine = true;
+        }
+        let mut delete_picker: Option<usize> = None;
+        for (index, rule) in self.config.picker_rules.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("picker").small().color(theme::TEXT_DIM));
+                ui.add(egui::Label::new(egui::RichText::new(rule).monospace().small()).truncate());
+                if ui.button("Hapus").clicked() {
+                    delete_picker = Some(index);
+                }
+            });
+        }
+        if let Some(index) = delete_picker {
+            let removed = self.config.picker_rules.remove(index);
+            self.log_line(format!("Aturan picker dihapus: {removed}"));
+            reload_engine = true;
+        }
+        if self.config.custom_rules.is_empty() && self.config.picker_rules.is_empty() {
+            ui.label(
+                egui::RichText::new(
+                    "Belum ada aturan pengguna. Pakai tombol \"Sembunyikan elemen\" di panel perisai untuk membuat aturan picker.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+        }
+        if reload_engine {
+            self.save_config();
+            let ctx = ui.ctx().clone();
+            self.start_filter_prepare(&ctx, false);
+        }
+    }
+
+    /// Keputusan izin "selalu" tersimpan, bisa dicabut.
+    fn site_permissions_section(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("Izin situs tersimpan").strong());
+        if self.config.site_permissions.is_empty() {
+            ui.label(
+                egui::RichText::new(
+                    "Belum ada keputusan \"selalu\". Situs yang meminta kamera/mikrofon/lokasi/notifikasi akan ditanyakan dulu.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+            return;
+        }
+        let mut revoke: Option<usize> = None;
+        for (index, permission) in self.config.site_permissions.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} — {}: {}",
+                        permission.host,
+                        permission_kind_label(permission.kind),
+                        if permission.allow {
+                            "selalu izinkan"
+                        } else {
+                            "selalu tolak"
+                        }
+                    ))
+                    .small(),
+                );
+                if ui.button("Cabut").clicked() {
+                    revoke = Some(index);
+                }
+            });
+        }
+        if let Some(index) = revoke {
+            let removed = self.config.site_permissions.remove(index);
+            self.adblock.set_site_permissions(
+                self.config
+                    .site_permissions
+                    .iter()
+                    .map(|p| (p.host.clone(), p.kind, p.allow))
+                    .collect(),
+            );
+            self.save_config();
+            self.log_line(format!(
+                "Keputusan izin {} untuk {} dicabut; akan ditanyakan lagi.",
+                permission_kind_label(removed.kind),
+                removed.host
+            ));
+        }
     }
 
     /// Bagian Pembaruan: dua klik — Periksa pembaruan, lalu Unduh
@@ -1959,6 +2666,8 @@ impl YukiSurfApp {
             };
             let visible = index == self.active
                 && self.panel == Panel::None
+                && self.permission_queue.is_empty()
+                && self.picker_pending.is_none()
                 && !tab.is_new_tab()
                 && !minimized
                 && matches!(self.runtime, RuntimeState::Ready);
@@ -1984,6 +2693,8 @@ impl eframe::App for YukiSurfApp {
         self.drain_events(&ctx);
         self.drain_update_events();
         self.drain_filter_events();
+        self.expire_permissions();
+        self.maybe_auto_update_filters(&ctx);
         self.init_engine_if_needed(&ctx);
         self.egui_shortcuts(&ctx);
 
@@ -2034,7 +2745,11 @@ impl eframe::App for YukiSurfApp {
                         self.runtime_missing_page(ui, &reason);
                     }
                     _ => {
-                        if self.panel == Panel::Settings {
+                        if !self.permission_queue.is_empty() {
+                            self.permission_card(ui);
+                        } else if self.picker_pending.is_some() {
+                            self.picker_card(ui);
+                        } else if self.panel == Panel::Settings {
                             self.settings_page(ui);
                         } else if self.panel == Panel::Adblock {
                             self.adblock_panel(ui);
@@ -2087,6 +2802,7 @@ impl eframe::App for YukiSurfApp {
             || self.checking_update
             || self.installing_update
             || self.filter_busy
+            || !self.permission_queue.is_empty()
         {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
@@ -2272,6 +2988,24 @@ fn draw_shield(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) 
         ],
         stroke,
     );
+}
+
+fn permission_kind_label(kind: i32) -> &'static str {
+    match kind {
+        1 => "mikrofon",
+        2 => "kamera",
+        3 => "lokasi",
+        4 => "notifikasi",
+        5 => "sensor lain",
+        6 => "baca clipboard",
+        7 => "unduhan otomatis berganda",
+        8 => "baca/tulis berkas",
+        9 => "putar otomatis",
+        10 => "font lokal",
+        11 => "MIDI",
+        12 => "manajemen jendela",
+        _ => "izin lain",
+    }
 }
 
 fn push_capped(lines: &mut Vec<String>, line: String, cap: usize) {

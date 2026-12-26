@@ -29,6 +29,55 @@ pub struct Config {
     pub adblock_whitelist: Vec<String>,
     /// Panel log request diblokir terbuka/tertutup (diingat).
     pub blocked_log_open: bool,
+    /// Aturan kustom pengguna (milestone 3.1), persisten.
+    pub custom_rules: Vec<CustomRule>,
+    /// Aturan element picker "host##selector" (milestone 3.1).
+    pub picker_rules: Vec<String>,
+    /// ID daftar filter yang dimatikan pengguna. Bawaan: daftar
+    /// agresif/berisiko (AdGuard) mati sampai dinyalakan sendiri.
+    pub disabled_lists: Vec<String>,
+    /// Perbarui daftar filter + scriptlet otomatis bila >24 jam.
+    pub filter_auto_update: bool,
+    /// Unix detik pembaruan daftar terakhir yang berhasil (0=belum).
+    pub filter_last_update_unix: i64,
+    /// Label waktu pembaruan daftar terakhir untuk tampilan.
+    pub filter_last_update_label: String,
+    /// Keputusan izin situs "selalu" per host (milestone 3.1).
+    pub site_permissions: Vec<SitePermission>,
+    /// Tracking prevention ketat WebView2 (milestone 3.1).
+    pub tracking_prevention_strict: bool,
+    /// Jangan kirim cookie pihak ketiga (bawaan mati: berisiko
+    /// merusak login embed; pengguna menyalakan sendiri).
+    pub block_third_party_cookies: bool,
+    /// Buang parameter pelacak URL (utm_*, fbclid, gclid, ...).
+    pub strip_tracking_params: bool,
+}
+
+/// Satu aturan kustom pengguna dengan keadaan aktif/nonaktif.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomRule {
+    pub rule: String,
+    pub enabled: bool,
+}
+
+impl Default for CustomRule {
+    fn default() -> Self {
+        CustomRule {
+            rule: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+/// Keputusan izin "selalu" untuk satu host + jenis izin WebView2.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SitePermission {
+    pub host: String,
+    /// Kode COREWEBVIEW2_PERMISSION_KIND.
+    pub kind: i32,
+    pub allow: bool,
 }
 
 impl Default for Config {
@@ -41,6 +90,18 @@ impl Default for Config {
             adblock_enabled: true,
             adblock_whitelist: Vec::new(),
             blocked_log_open: false,
+            custom_rules: Vec::new(),
+            picker_rules: Vec::new(),
+            // AdGuard Base/Tracking tumpang tindih EasyList/
+            // EasyPrivacy dan lebih agresif: mati secara bawaan.
+            disabled_lists: vec!["adguard-base".to_string(), "adguard-tracking".to_string()],
+            filter_auto_update: true,
+            filter_last_update_unix: 0,
+            filter_last_update_label: String::new(),
+            site_permissions: Vec::new(),
+            tracking_prevention_strict: true,
+            block_third_party_cookies: false,
+            strip_tracking_params: true,
         }
     }
 }
@@ -288,6 +349,7 @@ mod tests {
             adblock_enabled: false,
             adblock_whitelist: vec!["detik.com".to_string()],
             blocked_log_open: true,
+            ..Config::default()
         };
         save_json(&path, &config).unwrap();
         let (loaded, notes): (Config, _) = load_json(&path);

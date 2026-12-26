@@ -33,7 +33,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use adblock::cosmetic_filter_cache::ProceduralOrActionFilter;
-use adblock::lists::ParseOptions;
+use adblock::lists::{parse_filter, ParseOptions};
 use adblock::request::Request;
 use adblock::resources::{PermissionMask, Resource};
 use adblock::{Engine, FilterSet};
@@ -52,6 +52,9 @@ pub struct ListDef {
     pub file: &'static str,
     pub license: &'static str,
     pub attribution: &'static str,
+    /// Menyala secara bawaan? Daftar agresif/berisiko merusak
+    /// situs (AdGuard) mati sampai pengguna menyalakannya.
+    pub default_enabled: bool,
 }
 
 pub const LISTS: &[ListDef] = &[
@@ -62,6 +65,7 @@ pub const LISTS: &[ListDef] = &[
         file: "ubo-filters.txt",
         license: "GPL-3.0",
         attribution: "uBlock Origin (uAssets) — github.com/uBlockOrigin/uAssets",
+        default_enabled: true,
     },
     ListDef {
         id: "ubo-privacy",
@@ -70,6 +74,7 @@ pub const LISTS: &[ListDef] = &[
         file: "ubo-privacy.txt",
         license: "GPL-3.0",
         attribution: "uBlock Origin (uAssets) — github.com/uBlockOrigin/uAssets",
+        default_enabled: true,
     },
     ListDef {
         id: "ubo-badware",
@@ -78,6 +83,7 @@ pub const LISTS: &[ListDef] = &[
         file: "ubo-badware.txt",
         license: "GPL-3.0",
         attribution: "uBlock Origin (uAssets) — github.com/uBlockOrigin/uAssets",
+        default_enabled: true,
     },
     ListDef {
         id: "ubo-quick-fixes",
@@ -86,6 +92,7 @@ pub const LISTS: &[ListDef] = &[
         file: "ubo-quick-fixes.txt",
         license: "GPL-3.0",
         attribution: "uBlock Origin (uAssets) — github.com/uBlockOrigin/uAssets",
+        default_enabled: true,
     },
     ListDef {
         id: "easylist",
@@ -94,6 +101,7 @@ pub const LISTS: &[ListDef] = &[
         file: "easylist.txt",
         license: "GPL-3.0 / CC BY-SA 3.0",
         attribution: "EasyList authors — easylist.to",
+        default_enabled: true,
     },
     ListDef {
         id: "easyprivacy",
@@ -102,6 +110,7 @@ pub const LISTS: &[ListDef] = &[
         file: "easyprivacy.txt",
         license: "GPL-3.0 / CC BY-SA 3.0",
         attribution: "EasyList authors — easylist.to",
+        default_enabled: true,
     },
     ListDef {
         id: "fanboy-annoyance",
@@ -110,6 +119,7 @@ pub const LISTS: &[ListDef] = &[
         file: "fanboy-annoyance.txt",
         license: "CC BY 3.0",
         attribution: "Fanboy / EasyList authors — easylist.to",
+        default_enabled: true,
     },
     ListDef {
         id: "abpindo",
@@ -118,6 +128,54 @@ pub const LISTS: &[ListDef] = &[
         file: "abpindo.txt",
         license: "GPL-3.0",
         attribution: "ABPindo — github.com/ABPindo/indonesianadblockrules",
+        default_enabled: true,
+    },
+    // --- Milestone 3.1: daftar tambahan (URL terverifikasi HTTP
+    // 200 + header judul diperiksa 2026-12-26) ---
+    ListDef {
+        id: "ubo-annoyances",
+        name: "uBlock filters – Annoyances",
+        url: "https://ublockorigin.github.io/uAssets/filters/annoyances-others.txt",
+        file: "ubo-annoyances.txt",
+        license: "GPL-3.0",
+        attribution: "uBlock Origin (uAssets) — github.com/uBlockOrigin/uAssets",
+        default_enabled: true,
+    },
+    ListDef {
+        id: "ubo-annoyances-cookies",
+        name: "uBlock filters – Cookie Notices",
+        url: "https://ublockorigin.github.io/uAssets/filters/annoyances-cookies.txt",
+        file: "ubo-annoyances-cookies.txt",
+        license: "GPL-3.0",
+        attribution: "uBlock Origin (uAssets) — github.com/uBlockOrigin/uAssets",
+        default_enabled: true,
+    },
+    ListDef {
+        id: "anti-adblock",
+        name: "Adblock Warning Removal (anti-adblock)",
+        url: "https://easylist-downloads.adblockplus.org/antiadblockfilters.txt",
+        file: "anti-adblock.txt",
+        license: "GPL-3.0 / CC BY-SA 3.0",
+        attribution: "EasyList authors — easylist.to",
+        default_enabled: true,
+    },
+    ListDef {
+        id: "adguard-base",
+        name: "AdGuard Base + EasyList (agresif)",
+        url: "https://filters.adtidy.org/extension/ublock/filters/2.txt",
+        file: "adguard-base.txt",
+        license: "GPL-3.0",
+        attribution: "AdGuard — github.com/AdguardTeam/AdguardFilters",
+        default_enabled: false,
+    },
+    ListDef {
+        id: "adguard-tracking",
+        name: "AdGuard Tracking Protection (agresif)",
+        url: "https://filters.adtidy.org/extension/ublock/filters/3.txt",
+        file: "adguard-tracking.txt",
+        license: "GPL-3.0",
+        attribution: "AdGuard — github.com/AdguardTeam/AdguardFilters",
+        default_enabled: false,
     },
 ];
 
@@ -133,6 +191,7 @@ pub const SCRIPTLET_SOURCES: &[ListDef] = &[
         file: "scriptlets/ubo",
         license: scriptlets::UBO_SCRIPTLETS_LICENSE,
         attribution: scriptlets::UBO_SCRIPTLETS_ATTRIBUTION,
+        default_enabled: true,
     },
     ListDef {
         id: "scriptlets-brave",
@@ -141,6 +200,16 @@ pub const SCRIPTLET_SOURCES: &[ListDef] = &[
         file: "scriptlets/brave-resources.json",
         license: scriptlets::BRAVE_RESOURCES_LICENSE,
         attribution: scriptlets::BRAVE_RESOURCES_ATTRIBUTION,
+        default_enabled: true,
+    },
+    ListDef {
+        id: "redirect-ubo",
+        name: "Sumber daya redirect uBlock Origin",
+        url: scriptlets::UBO_REDIRECT_MANIFEST_URL,
+        file: "scriptlets/redirect",
+        license: scriptlets::UBO_SCRIPTLETS_LICENSE,
+        attribution: scriptlets::UBO_SCRIPTLETS_ATTRIBUTION,
+        default_enabled: true,
     },
 ];
 
@@ -155,6 +224,8 @@ pub enum ListState {
     Failed(String),
     /// Unduh gagal, salinan lama tetap dipakai.
     Stale(String),
+    /// Dimatikan pengguna di Pengaturan (tidak diunduh/dikompilasi).
+    Disabled,
 }
 
 #[derive(Clone, Debug)]
@@ -225,14 +296,27 @@ pub struct AdblockShared {
     /// Jumlah sumber daya scriptlet terpasang di mesin (0 = belum
     /// terunduh/gagal; adblock jaringan/kosmetik tetap jalan).
     scriptlet_count: std::sync::atomic::AtomicUsize,
+    /// Lapisan privasi milestone 3.1.
+    strip_tracking_params: AtomicBool,
+    block_third_party_cookies: AtomicBool,
+    /// Keputusan izin situs "selalu": (host, kode jenis, izinkan).
+    site_permissions: Mutex<Vec<(String, i32, bool)>>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub enum Decision {
     Allow,
     Block,
-    /// URL dibersihkan parameter pelacaknya ($removeparam).
+    /// URL dibersihkan parameter pelacaknya ($removeparam / lapisan
+    /// privasi YukiSurf).
     Rewrite(String),
+    /// $redirect: jawab dengan sumber daya jinak (noop script,
+    /// gambar 1x1, dst.) dari uBO/Brave, bukan respons kosong,
+    /// supaya situs tidak mendeteksi pemblokiran.
+    Redirect {
+        content_type: String,
+        body: Vec<u8>,
+    },
 }
 
 /// Hasil kosmetik + scriptlet untuk satu URL dokumen.
@@ -247,6 +331,9 @@ pub struct Cosmetic {
     pub script: String,
     /// Nama scriptlet yang diinvokasi, untuk log/panel diagnostik.
     pub scriptlet_names: Vec<String>,
+    /// Filter prosedural (JSON ProceduralOrActionFilter) yang tidak
+    /// bisa jadi CSS murni; diterapkan mesin prosedural JS.
+    pub procedural: Vec<String>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -259,7 +346,50 @@ impl AdblockShared {
             doc_urls: Mutex::new(HashMap::new()),
             scriptlet_fn_names: Mutex::new(HashMap::new()),
             scriptlet_count: std::sync::atomic::AtomicUsize::new(0),
+            strip_tracking_params: AtomicBool::new(true),
+            block_third_party_cookies: AtomicBool::new(false),
+            site_permissions: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn set_privacy(&self, strip_tracking_params: bool, block_third_party_cookies: bool) {
+        self.strip_tracking_params
+            .store(strip_tracking_params, Ordering::Relaxed);
+        self.block_third_party_cookies
+            .store(block_third_party_cookies, Ordering::Relaxed);
+    }
+
+    pub fn strip_tracking_params_enabled(&self) -> bool {
+        self.strip_tracking_params.load(Ordering::Relaxed)
+    }
+
+    pub fn set_site_permissions(&self, permissions: Vec<(String, i32, bool)>) {
+        *self.site_permissions.lock().unwrap() = permissions;
+    }
+
+    /// Keputusan izin tersimpan untuk host+jenis, bila ada.
+    pub fn permission_decision(&self, host: &str, kind: i32) -> Option<bool> {
+        self.site_permissions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(h, k, _)| *k == kind && host_matches(host, h))
+            .map(|(_, _, allow)| *allow)
+    }
+
+    /// Cookie pihak ketiga tidak dikirim untuk request ini?
+    /// Hanya bila toggle menyala, situs tidak di-whitelist, dan
+    /// host request benar-benar pihak ketiga terhadap dokumen.
+    pub fn should_strip_cookies(&self, url: &str, source_url: &str) -> bool {
+        if !self.block_third_party_cookies.load(Ordering::Relaxed) {
+            return false;
+        }
+        let source_host = host_of(source_url);
+        if source_host.is_empty() || !self.site_enabled(&source_host) {
+            return false;
+        }
+        let host = host_of(url);
+        !host.is_empty() && !host_matches(&host, &source_host)
     }
 
     pub fn set_engine(
@@ -344,22 +474,44 @@ impl AdblockShared {
         if !self.site_enabled(&source_host) {
             return Decision::Allow;
         }
+        // Lapisan privasi: parameter pelacak dibuang dari request
+        // sub-sumber daya juga (navigasi utama dibersihkan shell).
+        let stripped = if self.strip_tracking_params_enabled() {
+            strip_tracking_params(url)
+        } else {
+            None
+        };
         let guard = self.engine.lock().unwrap();
         let Some(engine) = guard.as_ref() else {
-            return Decision::Allow;
+            return match stripped {
+                Some(clean) => Decision::Rewrite(clean),
+                None => Decision::Allow,
+            };
         };
         let Ok(request) = Request::new(url, source_url, request_type, method) else {
             return Decision::Allow;
         };
         let result = engine.check_network_request(&request);
+        // $redirect / $redirect-rule (milestone 3.1): jawab dengan
+        // sumber daya jinak dari uBO/Brave. Berlaku juga bila
+        // request tidak diblokir ($redirect-rule).
+        if let Some(data_uri) = result.redirect.as_deref() {
+            if let Some((content_type, body)) = decode_data_uri(data_uri) {
+                return Decision::Redirect { content_type, body };
+            }
+        }
         if result.should_block() {
             Decision::Block
         } else if let Some(rewritten) = result.rewritten_url {
             if rewritten != url {
                 Decision::Rewrite(rewritten)
+            } else if let Some(clean) = stripped {
+                Decision::Rewrite(clean)
             } else {
                 Decision::Allow
             }
+        } else if let Some(clean) = stripped {
+            Decision::Rewrite(clean)
         } else {
             Decision::Allow
         }
@@ -377,14 +529,23 @@ impl AdblockShared {
         let resources = engine.url_cosmetic_resources(url);
         let mut css = hide_css(&resources.hide_selectors);
         // Filter prosedural yang bisa dinyatakan sebagai CSS murni
-        // ikut dipakai; sisanya butuh mesin prosedural JS (belum).
+        // ikut dipakai; sisanya (milestone 3.1) diterapkan mesin
+        // prosedural JS di halaman (:has-text, :xpath, :upward,
+        // :matches-attr/css, aksi remove/remove-attr/remove-class).
+        let mut procedural: Vec<String> = Vec::new();
         for action in &resources.procedural_actions {
-            if let Ok(filter) = serde_json::from_str::<ProceduralOrActionFilter>(action) {
-                if let Some((selector, style)) = filter.as_css() {
-                    css.push_str(&format!("{selector}{{{style}}}\n"));
+            match serde_json::from_str::<ProceduralOrActionFilter>(action) {
+                Ok(filter) => {
+                    if let Some((selector, style)) = filter.as_css() {
+                        css.push_str(&format!("{selector}{{{style}}}\n"));
+                    } else {
+                        procedural.push(action.clone());
+                    }
                 }
+                Err(_) => procedural.push(action.clone()),
             }
         }
+        procedural.sort();
         // Scriptlet ##+js(...) terakit dari mesin (milestone 3).
         let script = resources.injected_script;
         let scriptlet_names = if script.trim().is_empty() {
@@ -399,6 +560,7 @@ impl AdblockShared {
             exceptions: resources.exceptions,
             script,
             scriptlet_names,
+            procedural,
         })
     }
 
@@ -420,6 +582,478 @@ impl AdblockShared {
         );
         hide_css(&selectors.into_iter().collect())
     }
+}
+
+/// Parameter query pelacak yang dibuang lapisan privasi. Daftar
+/// konservatif (parameter yang memang hanya untuk pelacakan iklan/
+/// analitik); parameter fungsional situs tidak disentuh.
+pub const TRACKING_PARAMS: &[&str] = &[
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id",
+    "utm_source_platform",
+    "utm_creative_format",
+    "utm_marketing_tactic",
+    "fbclid",
+    "gclid",
+    "gclsrc",
+    "dclid",
+    "msclkid",
+    "twclid",
+    "ttclid",
+    "igshid",
+    "mc_cid",
+    "mc_eid",
+    "_ga",
+    "_gl",
+    "yclid",
+    "rb_clickid",
+    "vero_id",
+    "wickedid",
+    "oly_anon_id",
+    "oly_enc_id",
+    "__s",
+    "hsCtaTracking",
+    "mkt_tok",
+    "s_kwcid",
+    "ef_id",
+    "srsltid",
+    "gad_source",
+    "gbraid",
+    "wbraid",
+];
+
+/// Buang parameter pelacak dari URL; None bila tidak ada yang
+/// berubah. Fragment dan parameter lain dipertahankan apa adanya.
+pub fn strip_tracking_params(url: &str) -> Option<String> {
+    let (before_fragment, fragment) = match url.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (url, None),
+    };
+    let (base, query) = before_fragment.split_once('?')?;
+    if query.is_empty() {
+        return None;
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut removed = false;
+    for pair in query.split('&') {
+        let key = pair.split('=').next().unwrap_or("");
+        let key_lower = key.to_ascii_lowercase();
+        if key_lower.starts_with("utm_")
+            || TRACKING_PARAMS.iter().any(|p| p.eq_ignore_ascii_case(key))
+        {
+            removed = true;
+        } else if !pair.is_empty() {
+            kept.push(pair);
+        }
+    }
+    if !removed {
+        return None;
+    }
+    let mut out = base.to_string();
+    if !kept.is_empty() {
+        out.push('?');
+        out.push_str(&kept.join("&"));
+    }
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    Some(out)
+}
+
+/// Dekode data URI hasil $redirect adblock-rust
+/// (`data:<mime>;base64,<isi>`) menjadi tipe konten + byte.
+pub fn decode_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
+    let rest = uri.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(',')?;
+    let (mime, is_base64) = match meta.strip_suffix(";base64") {
+        Some(mime) => (mime, true),
+        None => (meta, false),
+    };
+    let content_type = if mime.is_empty() {
+        "text/plain".to_string()
+    } else {
+        mime.to_string()
+    };
+    if is_base64 {
+        Some((content_type, base64_decode(data)?))
+    } else {
+        Some((content_type, percent_decode(data)))
+    }
+}
+
+fn percent_decode(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                out.push(value);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Dekode base64 standar (dengan padding), tanpa crate tambahan.
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    fn value(byte: u8) -> Option<u32> {
+        match byte {
+            b'A'..=b'Z' => Some((byte - b'A') as u32),
+            b'a'..=b'z' => Some((byte - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((byte - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for chunk in clean.chunks(4) {
+        if chunk.len() < 2 {
+            return None;
+        }
+        let mut acc: u32 = 0;
+        let mut count = 0;
+        for &byte in chunk {
+            if byte == b'=' {
+                break;
+            }
+            acc = (acc << 6) | value(byte)?;
+            count += 1;
+        }
+        if count < 2 {
+            return None;
+        }
+        acc <<= 6 * (4 - count);
+        out.push((acc >> 16) as u8);
+        if count >= 3 {
+            out.push((acc >> 8) as u8);
+        }
+        if count >= 4 {
+            out.push(acc as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Validasi satu aturan kustom pengguna. Penolakan selalu dengan
+/// alasan yang bisa ditampilkan + dicatat di log (tidak diam-diam).
+pub fn validate_custom_rule(rule: &str) -> Result<String, String> {
+    let rule = rule.trim();
+    if rule.is_empty() {
+        return Err("aturan kosong".to_string());
+    }
+    if rule.starts_with('!') || rule.starts_with('[') {
+        return Err("itu komentar/header daftar, bukan aturan".to_string());
+    }
+    if rule.len() > 2000 {
+        return Err("aturan terlalu panjang (maks 2000 karakter)".to_string());
+    }
+    match parse_filter(rule, false, ParseOptions::default()) {
+        Ok(_) => Ok(rule.to_string()),
+        Err(e) => Err(format!("format aturan tidak dikenal mesin adblock ({e:?})")),
+    }
+}
+
+/// Daftar filter perlu diperbarui otomatis? Bila belum pernah
+/// (0) atau sudah lebih dari 24 jam.
+pub fn filter_update_due(last_update_unix: i64, now_unix: i64) -> bool {
+    last_update_unix <= 0 || now_unix.saturating_sub(last_update_unix) >= 24 * 3600
+}
+
+/// Unix detik sekarang.
+pub fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Token id/class cukup stabil untuk selector picker? Token acak
+/// (hash panjang, campuran huruf-angka tanpa pemisah) dihindari
+/// supaya aturan picker tidak cepat basi.
+pub fn is_stable_token(token: &str) -> bool {
+    if token.len() < 2 || token.len() > 48 {
+        return false;
+    }
+    if !token
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return false;
+    }
+    // Hash/acak: panjang, ada huruf+angka, tanpa pemisah kata.
+    let has_digit = token.chars().any(|c| c.is_ascii_digit());
+    let has_alpha = token.chars().any(|c| c.is_ascii_alphabetic());
+    let has_separator = token.contains('-') || token.contains('_');
+    if has_digit && has_alpha && !has_separator && token.len() >= 8 {
+        // Kata bermakna dengan angka di ujung (mis. banner2) lolos;
+        // campuran acak biasanya angka di tengah.
+        let first_digit = token.find(|c: char| c.is_ascii_digit()).unwrap();
+        let alpha_after_digit = token[first_digit..]
+            .chars()
+            .any(|c| c.is_ascii_alphabetic());
+        if alpha_after_digit {
+            return false;
+        }
+    }
+    // Rangkaian konsonan panjang tanpa vokal tampak acak.
+    let vowels = token.chars().filter(|c| "aiueoAIUEO".contains(*c)).count();
+    !(token.len() >= 10 && vowels == 0)
+}
+
+/// Satu tingkat leluhur elemen untuk selector picker.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct PickerNode {
+    pub tag: String,
+    pub id: String,
+    pub classes: Vec<String>,
+    /// Posisi nth-of-type (1-based), 0 bila tidak diketahui.
+    pub nth: usize,
+}
+
+fn css_escape_ident(token: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in token.chars().enumerate() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            if i == 0 && c.is_ascii_digit() {
+                out.push_str(&format!("\\3{} ", c));
+            } else {
+                out.push(c);
+            }
+        } else {
+            out.push('\\');
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn node_selector(node: &PickerNode, with_nth: bool) -> String {
+    let tag = node.tag.to_ascii_lowercase();
+    let mut selector = if tag.is_empty() { "*".to_string() } else { tag };
+    let stable_classes: Vec<&String> = node
+        .classes
+        .iter()
+        .filter(|c| is_stable_token(c))
+        .take(3)
+        .collect();
+    for class in stable_classes {
+        selector.push('.');
+        selector.push_str(&css_escape_ident(class));
+    }
+    if with_nth && node.nth > 0 {
+        selector.push_str(&format!(":nth-of-type({})", node.nth));
+    }
+    selector
+}
+
+/// Bangun selector picker dari elemen + leluhurnya (leluhur terdekat
+/// dulu). Id stabil menang; kalau tidak ada, jalur tag+class stabil
+/// dibatasi 4 tingkat dengan nth-of-type seperlunya.
+pub fn build_picker_selector(node: &PickerNode, ancestors: &[PickerNode]) -> String {
+    if is_stable_token(&node.id) {
+        return format!("#{}", css_escape_ident(&node.id));
+    }
+    let mut parts: Vec<String> = vec![node_selector(node, true)];
+    for ancestor in ancestors.iter().take(4) {
+        if is_stable_token(&ancestor.id) {
+            parts.push(format!("#{}", css_escape_ident(&ancestor.id)));
+            break;
+        }
+        parts.push(node_selector(ancestor, true));
+        // Berhenti bila jalur sudah cukup spesifik.
+        if parts.len() >= 3 {
+            break;
+        }
+    }
+    parts.reverse();
+    parts.join(" > ")
+}
+
+/// Gabungkan baris log diblokir berulang: kunci yang sama dengan
+/// baris terakhir menaikkan hitungan, bukan baris baru.
+#[derive(Clone, Debug, Default)]
+pub struct BlockedLog {
+    pub lines: Vec<String>,
+    last_key: String,
+    last_count: u64,
+    last_base: String,
+}
+
+impl BlockedLog {
+    /// Tambah satu kejadian; `key` identitas pengulangan (host+url
+    /// tanpa query berubah-ubah sudah dinormalkan pemanggil),
+    /// `line` teks baris lengkap dengan stempel waktu.
+    pub fn push(&mut self, key: &str, line: String, cap: usize) {
+        if key == self.last_key && !self.lines.is_empty() {
+            self.last_count += 1;
+            let merged = format!("{} (×{})", self.last_base, self.last_count);
+            if let Some(last) = self.lines.last_mut() {
+                *last = merged;
+            }
+            return;
+        }
+        self.last_key = key.to_string();
+        self.last_count = 1;
+        self.last_base = line.clone();
+        self.lines.push(line);
+        if self.lines.len() > cap {
+            let excess = self.lines.len() - cap;
+            self.lines.drain(..excess);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.lines.clear();
+        self.last_key.clear();
+        self.last_count = 0;
+        self.last_base.clear();
+    }
+}
+
+/// Kunci pengulangan log diblokir: host sumber + URL tanpa query
+/// (parameter qoe YouTube berubah tiap laporan) + jenis.
+pub fn blocked_log_key(source_host: &str, url: &str, kind: &str) -> String {
+    let base = url.split(['?', '#']).next().unwrap_or(url);
+    format!("{source_host}|{base}|{kind}")
+}
+
+/// Mesin filter prosedural (milestone 3.1): JS yang disuntik ke
+/// halaman untuk menerapkan aturan yang tidak bisa jadi CSS murni
+/// (:has-text, :matches-attr, :matches-css(-before/-after),
+/// :matches-path, :min-text-length, :upward, :xpath, aksi
+/// remove/remove-attr/remove-class/style, bawaan sembunyi).
+/// Dijaga cek host, tanda anti-dobel per tanda tangan filter,
+/// MutationObserver ter-throttle 250ms, batas elemen per putaran.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn procedural_script(host: &str, filters: &[String]) -> String {
+    let host_json = serde_json::to_string(host).unwrap_or_else(|_| "\"\"".to_string());
+    let filters_json = serde_json::to_string(filters).unwrap_or_else(|_| "[]".to_string());
+    format!(
+        r#"(function(){{try{{
+var h={host_json};var loc=location.hostname.toLowerCase();
+if(loc!==h&&!loc.endsWith('.'+h))return;
+var raw={filters_json};
+var sig='yukisurf-proc-'+raw.length+'-'+(raw.join('').length);
+if(window[sig]){{window[sig]();return;}}
+var filters=[];
+for(var i=0;i<raw.length;i++){{try{{filters.push(JSON.parse(raw[i]));}}catch(e){{}}}}
+function parseRegex(text){{
+  if(text.length>1&&text.charAt(0)==='/'){{
+    var last=text.lastIndexOf('/');
+    if(last>0){{try{{return new RegExp(text.slice(1,last),text.slice(last+1));}}catch(e){{return null;}}}}
+  }}
+  return null;
+}}
+function textMatch(el,arg){{
+  var re=parseRegex(arg);var t=el.textContent||'';
+  return re?re.test(t):t.indexOf(arg)!==-1;
+}}
+function attrMatch(el,arg){{
+  var eq=arg.indexOf('=');
+  if(eq===-1)return el.hasAttribute(arg.trim());
+  var name=arg.slice(0,eq).trim();var want=arg.slice(eq+1).trim();
+  var value=el.getAttribute(name);if(value===null)return false;
+  var re=parseRegex(want);return re?re.test(value):value.indexOf(want)!==-1;
+}}
+function cssMatch(el,arg,pseudo){{
+  var idx=arg.indexOf(':');if(idx===-1)return false;
+  var prop=arg.slice(0,idx).trim();var want=arg.slice(idx+1).trim();
+  try{{var style=getComputedStyle(el,pseudo||null);
+  var value=style.getPropertyValue(prop)||style[prop]||'';
+  var re=parseRegex(want);return re?re.test(value):value.indexOf(want)!==-1;
+  }}catch(e){{return false;}}
+}}
+function upward(el,arg){{
+  var n=parseInt(arg,10);
+  if(!isNaN(n)&&String(n)===String(arg).trim()){{
+    var cur=el;for(var i=0;i<n&&cur;i++)cur=cur.parentElement;return cur;
+  }}
+  try{{return el.closest(arg);}}catch(e){{return null;}}
+}}
+function applyAction(el,action){{
+  if(!el||!el.style)return;
+  if(!action){{el.style.setProperty('display','none','important');return;}}
+  var type=action.type;var arg=action.arg;
+  if(type==='remove'){{if(el.parentNode)el.parentNode.removeChild(el);return;}}
+  if(type==='style'){{
+    var decls=String(arg).split(';');
+    for(var i=0;i<decls.length;i++){{var d=decls[i];var c=d.indexOf(':');
+      if(c>0)el.style.setProperty(d.slice(0,c).trim(),d.slice(c+1).trim(),'important');}}
+    return;
+  }}
+  if(type==='remove-attr'){{el.removeAttribute(String(arg));return;}}
+  if(type==='remove-class'){{el.classList.remove(String(arg));return;}}
+  el.style.setProperty('display','none','important');
+}}
+function runFilter(filter){{
+  var ops=filter.selector||[];var els=null;
+  for(var i=0;i<ops.length;i++){{
+    var op=ops[i];var type=op.type;var arg=op.arg;
+    if(type==='css-selector'){{
+      var found=[];
+      try{{found=Array.prototype.slice.call(document.querySelectorAll(arg),0,5000);}}catch(e){{return;}}
+      els=els===null?found:els.filter(function(el){{return found.indexOf(el)!==-1;}});
+    }}else if(type==='xpath'){{
+      var nodes=[];
+      try{{var res=document.evaluate(arg,document,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);
+        for(var k=0;k<res.snapshotLength&&k<5000;k++)nodes.push(res.snapshotItem(k));
+      }}catch(e){{return;}}
+      els=els===null?nodes:els.filter(function(el){{return nodes.indexOf(el)!==-1;}});
+    }}else{{
+      if(els===null)els=Array.prototype.slice.call(document.querySelectorAll('body *'),0,5000);
+      if(type==='has-text')els=els.filter(function(el){{return textMatch(el,String(arg));}});
+      else if(type==='matches-attr')els=els.filter(function(el){{return attrMatch(el,String(arg));}});
+      else if(type==='matches-css')els=els.filter(function(el){{return cssMatch(el,String(arg),null);}});
+      else if(type==='matches-css-before')els=els.filter(function(el){{return cssMatch(el,String(arg),'::before');}});
+      else if(type==='matches-css-after')els=els.filter(function(el){{return cssMatch(el,String(arg),'::after');}});
+      else if(type==='min-text-length'){{var min=parseInt(arg,10)||0;
+        els=els.filter(function(el){{return (el.textContent||'').length>=min;}});}}
+      else if(type==='matches-path'){{var re=parseRegex(String(arg));
+        var path=location.pathname+location.search;
+        if(re?!re.test(path):path.indexOf(String(arg))===-1)return;}}
+      else if(type==='upward'){{var up=[];
+        for(var j=0;j<els.length;j++){{var u=upward(els[j],String(arg));if(u&&up.indexOf(u)===-1)up.push(u);}}
+        els=up;}}
+    }}
+    if(els&&els.length===0)return;
+  }}
+  if(!els)return;
+  for(var m=0;m<els.length;m++)applyAction(els[m],filter.action);
+}}
+var running=false;
+function run(){{
+  if(running||!document.documentElement)return;running=true;
+  try{{for(var i=0;i<filters.length;i++){{try{{runFilter(filters[i]);}}catch(e){{}}}}}}catch(e){{}}
+  running=false;
+}}
+window[sig]=run;
+run();
+if(window.MutationObserver&&document.documentElement){{
+  var timer=0;
+  new MutationObserver(function(){{
+    if(timer)return;
+    timer=setTimeout(function(){{timer=0;run();}},250);
+  }}).observe(document.documentElement,{{childList:true,subtree:true}});
+}}
+}}catch(e){{}}}})();"#
+    )
 }
 
 /// Host dari URL (tanpa port/userinfo), huruf kecil. Kosong bila
@@ -572,12 +1206,51 @@ fn download_text(url: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "isi daftar bukan teks UTF-8".to_string())
 }
 
+fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(60)))
+        .build()
+        .into();
+    let mut response = agent
+        .get(url)
+        .header("User-Agent", "YukiSurf")
+        .call()
+        .map_err(|e| format!("unduhan gagal: {e}"))?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(format!("server menjawab HTTP {status}"));
+    }
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(8 * 1024 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("membaca unduhan gagal: {e}"))?;
+    Ok(bytes)
+}
+
+/// Pilihan penyiapan mesin dari shell (milestone 3.1).
+#[derive(Clone, Debug, Default)]
+pub struct PrepareOptions {
+    /// Unduh ulang semua daftar + scriptlet dari sumbernya.
+    pub force_update: bool,
+    /// ID daftar yang dimatikan pengguna (tidak diunduh/dikompilasi).
+    pub disabled_lists: Vec<String>,
+    /// Aturan aktif pengguna: kustom + element picker, sudah
+    /// divalidasi shell. Tanpa izin tepercaya.
+    pub user_rules: Vec<String>,
+}
+
 /// Siapkan mesin adblock: unduh daftar yang belum ada (atau semua
 /// bila `force_update`), pakai cache kompilasi bila kunci cocok,
 /// kalau tidak kompilasi ulang. Jalan di worker thread; kemajuan
 /// dikirim sebagai FilterEvent supaya UI tidak membeku dan tidak
 /// ada kegagalan diam-diam.
-pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
+pub fn prepare(dir: &Path, options: &PrepareOptions, tx: &Sender<FilterEvent>) {
+    let force_update = options.force_update;
     let filters_dir = dir.join("filters");
     if let Err(e) = std::fs::create_dir_all(&filters_dir) {
         let message = format!(
@@ -603,6 +1276,11 @@ pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
     let mut texts: Vec<(usize, String)> = Vec::new();
 
     for (index, def) in LISTS.iter().enumerate() {
+        if options.disabled_lists.iter().any(|id| id == def.id) {
+            statuses[index].state = ListState::Disabled;
+            let _ = tx.send(FilterEvent::Status(statuses.clone()));
+            continue;
+        }
         let path = filters_dir.join(def.file);
         let existing = std::fs::read_to_string(&path)
             .ok()
@@ -700,7 +1378,7 @@ pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
         )));
     }
 
-    if texts.is_empty() {
+    if texts.is_empty() && options.user_rules.is_empty() {
         let message = "Tidak ada daftar filter yang berhasil dimuat; \
                        YukiSurf berjalan tanpa adblock. Periksa koneksi lalu \
                        tekan \"Perbarui daftar filter\" di Pengaturan."
@@ -722,6 +1400,11 @@ pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
         hasher.update(text.as_bytes());
         hasher.update([0u8]);
     }
+    for rule in &options.user_rules {
+        hasher.update(b"user-rule:");
+        hasher.update(rule.as_bytes());
+        hasher.update([0u8]);
+    }
     for resource in &resources {
         hasher.update(resource.name.as_bytes());
         hasher.update([0u8]);
@@ -729,7 +1412,7 @@ pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
         hasher.update([0u8]);
     }
     let cache_key = format!(
-        "adblock-0.14-m3:{}",
+        "adblock-0.14-m3.1:{}",
         hasher
             .finalize()
             .iter()
@@ -789,6 +1472,15 @@ pub fn prepare(dir: &Path, force_update: bool, tx: &Sender<FilterEvent>) {
                 ..ParseOptions::default()
             },
         );
+    }
+    if !options.user_rules.is_empty() {
+        // Aturan pengguna tanpa izin tepercaya: scriptlet tepercaya
+        // hanya dari daftar uBO resmi, seperti sebelumnya.
+        filter_set.add_filter_list(options.user_rules.join("\n"), ParseOptions::default());
+        let _ = tx.send(FilterEvent::Log(format!(
+            "{} aturan kustom/picker pengguna ikut dikompilasi.",
+            options.user_rules.len()
+        )));
     }
     let mut engine = Engine::new_with_filter_set(filter_set);
     engine.use_resources(resources);
@@ -1006,6 +1698,17 @@ fn prepare_scriptlet_resources(
     }
     let _ = tx.send(FilterEvent::Status(statuses.to_vec()));
 
+    // --- Sumber daya redirect uBO ($redirect, milestone 3.1) ---
+    let redirect_resources =
+        prepare_redirect_resources(filters_dir, force_update, tx, statuses, metas, base + 2);
+    let existing_names: std::collections::HashSet<String> =
+        resources.iter().map(|r| r.name.clone()).collect();
+    resources.extend(
+        redirect_resources
+            .into_iter()
+            .filter(|r| !existing_names.contains(&r.name)),
+    );
+
     if resources.is_empty() {
         let _ = tx.send(FilterEvent::Log(
             "Sumber daya scriptlet tidak tersedia; adblock jaringan/kosmetik \
@@ -1015,6 +1718,151 @@ fn prepare_scriptlet_resources(
         ));
     }
     (resources, fn_names)
+}
+
+/// Siapkan sumber daya redirect uBO: manifest + berkas jinak
+/// (web_accessible_resources) diunduh dari sumber resmi ke
+/// `filters/scriptlets/redirect/`. Salinan lama dipakai bila
+/// unduhan gagal; kegagalan tercatat dan tampil di Pengaturan.
+fn prepare_redirect_resources(
+    filters_dir: &Path,
+    force_update: bool,
+    tx: &Sender<FilterEvent>,
+    statuses: &mut [ListStatus],
+    metas: &mut Vec<ListMeta>,
+    status_index: usize,
+) -> Vec<Resource> {
+    let def = &SCRIPTLET_SOURCES[2];
+    let dir = filters_dir.join("scriptlets").join("redirect");
+    let manifest_path = dir.join("redirect-resources.js");
+    let load_local = |dir: &Path| -> Vec<Resource> {
+        let Ok(manifest) = std::fs::read_to_string(dir.join("redirect-resources.js")) else {
+            return Vec::new();
+        };
+        scriptlets::parse_redirect_manifest(&manifest)
+            .into_iter()
+            .filter_map(|(name, aliases)| {
+                let bytes = std::fs::read(dir.join(&name)).ok()?;
+                scriptlets::redirect_resource(&name, aliases, &bytes)
+            })
+            .collect()
+    };
+    let existing = load_local(&dir);
+    let valid = |resources: &[Resource]| {
+        resources.len() >= 30 && resources.iter().any(|r| r.name == "noop.js")
+    };
+    let mut result = None;
+    if force_update || !valid(&existing) {
+        statuses[status_index].state = ListState::Downloading;
+        let _ = tx.send(FilterEvent::Status(statuses.to_vec()));
+        let _ = tx.send(FilterEvent::Log(format!(
+            "Mengunduh sumber daya redirect uBlock Origin dari {}…",
+            scriptlets::UBO_WAR_BASE
+        )));
+        let downloaded = (|| -> Result<Vec<Resource>, String> {
+            let manifest = download_text(scriptlets::UBO_REDIRECT_MANIFEST_URL)?;
+            let entries = scriptlets::parse_redirect_manifest(&manifest);
+            if entries.len() < 30 {
+                return Err(format!("manifest redirect hanya {} entri", entries.len()));
+            }
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("gagal membuat folder {}: {e}", dir.display()))?;
+            store::write_atomic(&manifest_path, manifest.as_bytes())
+                .map_err(|e| format!("gagal menyimpan manifest redirect: {e}"))?;
+            let mut resources = Vec::new();
+            let mut failures = 0usize;
+            for (name, aliases) in entries {
+                // Nama berkas dari manifest resmi; tolak path aneh.
+                if name.contains('/') || name.contains("..") {
+                    failures += 1;
+                    continue;
+                }
+                match download_bytes(&format!("{}{name}", scriptlets::UBO_WAR_BASE)) {
+                    Ok(bytes) => {
+                        if let Err(e) = store::write_atomic(&dir.join(&name), &bytes) {
+                            let _ = tx.send(FilterEvent::Log(format!(
+                                "Sumber daya redirect {name} gagal disimpan: {e}"
+                            )));
+                        }
+                        if let Some(resource) =
+                            scriptlets::redirect_resource(&name, aliases, &bytes)
+                        {
+                            resources.push(resource);
+                        }
+                    }
+                    Err(e) => {
+                        failures += 1;
+                        let _ = tx.send(FilterEvent::Log(format!(
+                            "Gagal mengunduh sumber daya redirect {name}: {e}"
+                        )));
+                    }
+                }
+            }
+            if failures > 0 {
+                let _ = tx.send(FilterEvent::Log(format!(
+                    "Sumber daya redirect: {failures} berkas gagal diunduh, sisanya dipakai."
+                )));
+            }
+            Ok(resources)
+        })();
+        match downloaded {
+            Ok(resources) if valid(&resources) => {
+                let _ = tx.send(FilterEvent::Log(format!(
+                    "Sumber daya redirect uBlock Origin terunduh: {} sumber daya.",
+                    resources.len()
+                )));
+                upsert_meta_raw(
+                    metas,
+                    def,
+                    resources.len(),
+                    &format!("{:?}", resources.len()),
+                );
+                result = Some(resources);
+            }
+            Ok(resources) => {
+                let reason = format!("hasil unduhan hanya {} sumber daya", resources.len());
+                let _ = tx.send(FilterEvent::Log(format!(
+                    "Unduhan sumber daya redirect ditolak: {reason}."
+                )));
+                if valid(&existing) {
+                    statuses[status_index].state = ListState::Stale(reason);
+                    result = Some(existing);
+                } else {
+                    statuses[status_index].state = ListState::Failed(reason);
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(FilterEvent::Log(format!(
+                    "Gagal mengunduh sumber daya redirect uBlock Origin: {e}"
+                )));
+                if valid(&existing) {
+                    statuses[status_index].state = ListState::Stale(e);
+                    result = Some(existing);
+                } else {
+                    statuses[status_index].state = ListState::Failed(e);
+                }
+            }
+        }
+    } else {
+        result = Some(existing);
+    }
+    let resources = result.unwrap_or_default();
+    if !resources.is_empty() {
+        statuses[status_index].note = format!("{} sumber daya", resources.len());
+        statuses[status_index].updated_at = metas
+            .iter()
+            .find(|m| m.id == def.id)
+            .map(|m| m.updated_at.clone())
+            .filter(|s| !s.is_empty());
+        if matches!(
+            statuses[status_index].state,
+            ListState::Unknown | ListState::Downloading
+        ) {
+            statuses[status_index].state = ListState::Active;
+        }
+    }
+    let _ = tx.send(FilterEvent::Status(statuses.to_vec()));
+    resources
 }
 
 /// Scriptlet uBO hasil parse layak pakai: cukup banyak dan
@@ -1497,6 +2345,23 @@ mod tests {
         let names: std::collections::HashSet<String> =
             resources.iter().map(|r| r.name.clone()).collect();
         resources.extend(brave.into_iter().filter(|r| !names.contains(&r.name)));
+        // Sumber daya redirect uBO (milestone 3.1).
+        let redirect_dir = dir.join("redirect");
+        if let Ok(manifest) = std::fs::read_to_string(redirect_dir.join("redirect-resources.js")) {
+            let entries = scriptlets::parse_redirect_manifest(&manifest);
+            let mut redirect_count = 0;
+            for (name, aliases) in entries {
+                if let Ok(bytes) = std::fs::read(redirect_dir.join(&name)) {
+                    if let Some(resource) = scriptlets::redirect_resource(&name, aliases, &bytes) {
+                        if !resources.iter().any(|r| r.name == resource.name) {
+                            resources.push(resource);
+                            redirect_count += 1;
+                        }
+                    }
+                }
+            }
+            println!("Redirect uBO: {redirect_count} sumber daya");
+        }
         println!("Total sumber daya: {}", resources.len());
 
         let mut filter_set = FilterSet::new(false);
@@ -1509,6 +2374,13 @@ mod tests {
             ("easyprivacy.txt", false),
             ("fanboy-annoyance.txt", false),
             ("abpindo.txt", false),
+            // Milestone 3.1: daftar tambahan yang menyala bawaan.
+            ("annoyances-others.txt", true),
+            ("annoyances-cookies.txt", true),
+            ("antiadblockfilters.txt", false),
+            // AdGuard (bawaan mati) tetap diuji kompilasinya.
+            ("adguard-base.txt", false),
+            ("adguard-tracking.txt", false),
         ] {
             if let Ok(text) = std::fs::read_to_string(dir.join(file)) {
                 println!("{file}: {} aturan", count_rules(&text));
@@ -1536,15 +2408,29 @@ mod tests {
             "https://www.youtube.com/watch?v=x",
             "https://open.spotify.com/track/x",
             "https://github.com/GedeBayu/yukisurf",
+            "https://indiatimes.com/",
+            "https://sport1.de/",
         ] {
             let cosmetic = shared.cosmetic(url).unwrap();
             println!(
-                "{url}: {} scriptlet {:?}, script {} byte, css {} byte",
+                "{url}: {} scriptlet {:?}, script {} byte, css {} byte, prosedural {}",
                 cosmetic.scriptlet_names.len(),
                 cosmetic.scriptlet_names,
                 cosmetic.script.len(),
-                cosmetic.css.len()
+                cosmetic.css.len(),
+                cosmetic.procedural.len()
             );
+            if !cosmetic.procedural.is_empty() {
+                let proc_dump = dir.join(format!(
+                    "procedural-{}.js",
+                    url.split('/').nth(2).unwrap_or("page")
+                ));
+                std::fs::write(
+                    &proc_dump,
+                    procedural_script(&host_of(url), &cosmetic.procedural),
+                )
+                .unwrap();
+            }
             let dump = dir.join(format!(
                 "assembled-{}.js",
                 url.split('/').nth(2).unwrap_or("page")
@@ -1562,5 +2448,274 @@ mod tests {
                 assert!(cosmetic.script.contains("adPlacements"));
             }
         }
+
+        // Situs penting pengguna tidak boleh rusak.
+        for (url, source) in [
+            (
+                "https://www.youtube.com/youtubei/v1/player",
+                "https://www.youtube.com/watch?v=x",
+            ),
+            (
+                "https://open.spotify.com/api/token",
+                "https://open.spotify.com/",
+            ),
+            (
+                "https://github.githubassets.com/assets/app.js",
+                "https://github.com/",
+            ),
+            (
+                "https://discord.com/api/v9/users/@me",
+                "https://discord.com/channels/@me",
+            ),
+        ] {
+            let decision = shared.check(url, source, "xmlhttprequest", "get");
+            println!("esensial {url}: {}", decision_name(&decision));
+            assert!(
+                matches!(decision, Decision::Allow | Decision::Rewrite(_)),
+                "endpoint esensial terblokir: {url}"
+            );
+        }
+        // Probe $redirect dari aturan sungguhan (diisi berkas
+        // redirect-probes.txt: url<TAB>source<TAB>type per baris).
+        if let Ok(probes) = std::fs::read_to_string(dir.join("redirect-probes.txt")) {
+            let mut redirects = 0;
+            for line in probes.lines() {
+                let parts: Vec<&str> = line.split('\t').collect();
+                if parts.len() != 3 {
+                    continue;
+                }
+                let decision = shared.check(parts[0], parts[1], parts[2], "get");
+                println!("probe {}: {}", parts[0], decision_name(&decision));
+                if matches!(decision, Decision::Redirect { .. }) {
+                    redirects += 1;
+                }
+            }
+            println!("redirect jinak terakit: {redirects}");
+            assert!(redirects > 0, "tidak ada $redirect yang terakit");
+        }
+        let india = shared.cosmetic("https://mercenaryenrollment.com/").unwrap();
+        println!("mercenaryenrollment prosedural: {}", india.procedural.len());
+        assert!(
+            !india.procedural.is_empty(),
+            "filter prosedural harus terakit"
+        );
+        std::fs::write(
+            dir.join("procedural-mercenaryenrollment.com.js"),
+            procedural_script("mercenaryenrollment.com", &india.procedural),
+        )
+        .unwrap();
+        // Prosedural untuk situs contoh Indonesia.
+        let detik = shared.cosmetic("https://www.detik.com/").unwrap();
+        println!(
+            "detik.com: css {} byte, prosedural {}",
+            detik.css.len(),
+            detik.procedural.len()
+        );
+        if !detik.procedural.is_empty() {
+            std::fs::write(
+                dir.join("procedural-www.detik.com.js"),
+                procedural_script("www.detik.com", &detik.procedural),
+            )
+            .unwrap();
+        }
+    }
+
+    #[cfg(test)]
+    fn decision_name(decision: &Decision) -> String {
+        match decision {
+            Decision::Allow => "allow".to_string(),
+            Decision::Block => "block".to_string(),
+            Decision::Rewrite(url) => format!("rewrite {url}"),
+            Decision::Redirect { content_type, body } => {
+                format!("redirect {content_type} {} byte", body.len())
+            }
+        }
+    }
+
+    #[test]
+    fn default_disabled_lists_match_config() {
+        let config = store::Config::default();
+        for def in LISTS {
+            assert_eq!(
+                config.disabled_lists.iter().any(|id| id == def.id),
+                !def.default_enabled,
+                "{}",
+                def.id
+            );
+        }
+        // Scriptlet tepercaya hanya daftar uBO.
+        for def in LISTS.iter().filter(|d| !d.id.starts_with("ubo-")) {
+            assert!(!def.id.starts_with("ubo-"));
+        }
+    }
+
+    #[test]
+    fn tracking_params_stripped() {
+        assert_eq!(
+            strip_tracking_params("https://detik.com/a?utm_source=x&id=3&fbclid=abc#top")
+                .as_deref(),
+            Some("https://detik.com/a?id=3#top")
+        );
+        assert_eq!(
+            strip_tracking_params("https://x.com/?gclid=1").as_deref(),
+            Some("https://x.com/")
+        );
+        assert_eq!(strip_tracking_params("https://x.com/?id=3&q=halo"), None);
+        assert_eq!(strip_tracking_params("https://x.com/tanpa-query"), None);
+        // Parameter fungsional YouTube tidak disentuh.
+        assert_eq!(
+            strip_tracking_params("https://www.youtube.com/watch?v=abc&t=30"),
+            None
+        );
+    }
+
+    #[test]
+    fn redirect_data_uri_decoded() {
+        // "noop" base64 = bm9vcA==
+        let (mime, body) = decode_data_uri("data:application/javascript;base64,bm9vcA==").unwrap();
+        assert_eq!(mime, "application/javascript");
+        assert_eq!(body, b"noop");
+        let (mime, body) = decode_data_uri("data:image/gif;base64,R0lGODlh").unwrap();
+        assert_eq!(mime, "image/gif");
+        assert_eq!(&body[..4], b"GIF8");
+        assert!(decode_data_uri("https://example.com/x.js").is_none());
+        assert_eq!(base64_decode("").unwrap(), Vec::<u8>::new());
+        assert!(base64_decode("!!!").is_none());
+    }
+
+    #[test]
+    fn redirect_rule_serves_neutered_resource() {
+        let mut engine = engine_from_rules(
+            "||ads.example.com/*.js$redirect=noop.js
+",
+        );
+        engine.use_resources(vec![Resource {
+            name: "noop.js".to_string(),
+            aliases: Vec::new(),
+            kind: adblock::resources::ResourceType::Mime(
+                adblock::resources::MimeType::ApplicationJavascript,
+            ),
+            // Isi sumber daya disimpan base64 oleh adblock-rust.
+            content: "KGZ1bmN0aW9uKCl7fSkoKTs=".to_string(),
+            dependencies: Vec::new(),
+            permission: PermissionMask::default(),
+        }]);
+        let shared = AdblockShared::new(true, Vec::new());
+        shared.set_engine(engine, HashMap::new(), 1);
+        match shared.check(
+            "https://ads.example.com/banner.js",
+            "https://detik.com/",
+            "script",
+            "get",
+        ) {
+            Decision::Redirect { content_type, body } => {
+                assert!(content_type.contains("javascript"));
+                assert_eq!(body, b"(function(){})();");
+            }
+            _ => panic!("harusnya redirect jinak, bukan blokir kosong"),
+        }
+    }
+
+    #[test]
+    fn custom_rule_validation() {
+        assert!(validate_custom_rule("||ads.example.com^").is_ok());
+        assert!(validate_custom_rule("detik.com##.iklan").is_ok());
+        assert!(validate_custom_rule("@@||detik.com^$generichide").is_ok());
+        assert!(validate_custom_rule("").is_err());
+        assert!(validate_custom_rule("! komentar").is_err());
+        assert!(validate_custom_rule("[Adblock Plus 2.0]").is_err());
+    }
+
+    #[test]
+    fn blocked_log_merges_repeats() {
+        let mut log = BlockedLog::default();
+        let key = blocked_log_key(
+            "www.youtube.com",
+            "https://www.youtube.com/api/stats/qoe?fmt=399&cpn=a",
+            "xmlhttprequest",
+        );
+        let key2 = blocked_log_key(
+            "www.youtube.com",
+            "https://www.youtube.com/api/stats/qoe?fmt=140&cpn=b",
+            "xmlhttprequest",
+        );
+        assert_eq!(key, key2);
+        log.push(&key, "baris qoe".to_string(), 300);
+        log.push(&key2, "baris qoe lain".to_string(), 300);
+        log.push(&key, "baris qoe lagi".to_string(), 300);
+        assert_eq!(log.lines.len(), 1);
+        assert_eq!(log.lines[0], "baris qoe (×3)");
+        log.push("lain", "baris lain".to_string(), 300);
+        assert_eq!(log.lines.len(), 2);
+        log.clear();
+        assert!(log.lines.is_empty());
+    }
+
+    #[test]
+    fn filter_auto_update_schedule() {
+        assert!(filter_update_due(0, 1_000_000));
+        assert!(!filter_update_due(1_000_000, 1_000_000 + 3600));
+        assert!(filter_update_due(1_000_000, 1_000_000 + 24 * 3600));
+    }
+
+    #[test]
+    fn picker_selector_stability() {
+        assert!(is_stable_token("ad-banner"));
+        assert!(is_stable_token("promo_box"));
+        assert!(is_stable_token("banner2"));
+        assert!(!is_stable_token("a1b2c3d4e5"));
+        assert!(!is_stable_token("x"));
+        let node = PickerNode {
+            tag: "DIV".to_string(),
+            id: "iklan-utama".to_string(),
+            classes: vec!["a1b2c3d4".to_string()],
+            nth: 2,
+        };
+        assert_eq!(build_picker_selector(&node, &[]), "#iklan-utama");
+        let node2 = PickerNode {
+            tag: "div".to_string(),
+            id: "a1b2c3d4e5f6".to_string(),
+            classes: vec!["ad-slot".to_string(), "z9y8x7w6".to_string()],
+            nth: 3,
+        };
+        let ancestors = vec![PickerNode {
+            tag: "section".to_string(),
+            id: "konten".to_string(),
+            classes: Vec::new(),
+            nth: 1,
+        }];
+        assert_eq!(
+            build_picker_selector(&node2, &ancestors),
+            "#konten > div.ad-slot:nth-of-type(3)"
+        );
+    }
+
+    #[test]
+    fn permission_decision_and_cookie_strip() {
+        let shared = AdblockShared::new(true, Vec::new());
+        shared.set_site_permissions(vec![("detik.com".to_string(), 2, true)]);
+        assert_eq!(shared.permission_decision("www.detik.com", 2), Some(true));
+        assert_eq!(shared.permission_decision("www.detik.com", 1), None);
+        assert_eq!(shared.permission_decision("kompas.com", 2), None);
+        // Cookie pihak ketiga: mati secara bawaan.
+        assert!(
+            !shared.should_strip_cookies("https://tracker.example.net/p.gif", "https://detik.com/")
+        );
+        shared.set_privacy(true, true);
+        assert!(
+            shared.should_strip_cookies("https://tracker.example.net/p.gif", "https://detik.com/")
+        );
+        assert!(!shared.should_strip_cookies("https://www.detik.com/img.png", "https://detik.com/"));
+    }
+
+    #[test]
+    fn procedural_filters_collected() {
+        let shared = shared_with("detik.com##div:has-text(Iklan)\ndetik.com##.promo:remove()\n");
+        let cosmetic = shared.cosmetic("https://www.detik.com/").unwrap();
+        assert!(
+            !cosmetic.procedural.is_empty(),
+            "filter prosedural harus terkumpul: css={}",
+            cosmetic.css
+        );
     }
 }

@@ -56,6 +56,28 @@ pub enum WebEvent {
         kind: String,
         uri: String,
     },
+    /// Situs meminta izin yang belum ada keputusan tersimpannya;
+    /// shell menampilkan panel pilihan, deferral WebView2 menunggu
+    /// (timeout aman di shell = tolak).
+    PermissionRequest {
+        id: u64,
+        req_id: u64,
+        kind_code: i32,
+        kind: String,
+        host: String,
+        uri: String,
+    },
+    /// Element picker: pengguna mengklik elemen (pratinjau sudah
+    /// disembunyikan di halaman, menunggu Simpan/Batal di shell).
+    PickerPicked {
+        id: u64,
+        host: String,
+        node: crate::adblock::PickerNode,
+        ancestors: Vec<crate::adblock::PickerNode>,
+    },
+    PickerCancelled {
+        id: u64,
+    },
     Download {
         id: u64,
         message: String,
@@ -128,6 +150,17 @@ impl Engine {
             inner: self.inner.create_tab(id, url)?,
         })
     }
+
+    /// Tracking prevention ketat WebView2 (profil bersama).
+    pub fn set_tracking_prevention(&self, strict: bool) -> Result<(), String> {
+        self.inner.set_tracking_prevention(strict)
+    }
+
+    /// Jawab permintaan izin yang menunggu (deferral). False bila
+    /// permintaan sudah tidak ada (mis. kedaluwarsa).
+    pub fn resolve_permission(&self, req_id: u64, allow: bool) -> bool {
+        self.inner.resolve_permission(req_id, allow)
+    }
 }
 
 pub struct TabView {
@@ -160,6 +193,16 @@ impl TabView {
     pub fn focus(&self) {
         self.inner.focus()
     }
+    /// Mulai element picker di halaman tab ini.
+    pub fn start_picker(&self) {
+        self.inner.start_picker()
+    }
+    /// Bersihkan overlay picker; `restore` menampilkan lagi elemen
+    /// pratinjau (Batal), tanpa restore elemen tetap tersembunyi
+    /// sampai aturan tersimpan berlaku (Simpan).
+    pub fn picker_cleanup(&self, restore: bool) {
+        self.inner.picker_cleanup(restore)
+    }
 }
 
 #[cfg(not(windows))]
@@ -190,6 +233,14 @@ mod imp {
         pub fn create_tab(&self, _id: u64, _url: &str) -> Result<TabView, String> {
             Err("Mesin web hanya tersedia di Windows.".to_string())
         }
+
+        pub fn set_tracking_prevention(&self, _strict: bool) -> Result<(), String> {
+            Err("Mesin web hanya tersedia di Windows.".to_string())
+        }
+
+        pub fn resolve_permission(&self, _req_id: u64, _allow: bool) -> bool {
+            false
+        }
     }
 
     pub struct TabView;
@@ -205,6 +256,8 @@ mod imp {
         pub fn set_bounds(&self, _x: i32, _y: i32, _w: i32, _h: i32) {}
         pub fn set_visible(&self, _visible: bool) {}
         pub fn focus(&self) {}
+        pub fn start_picker(&self) {}
+        pub fn picker_cleanup(&self, _restore: bool) {}
     }
 }
 
@@ -287,6 +340,11 @@ mod imp {
         tx: EventTx,
         ctx: egui::Context,
         adblock: Arc<AdblockShared>,
+        /// Webview pertama yang dibuat, untuk akses profil bersama
+        /// (tracking prevention). Keinginan terakhir disimpan agar
+        /// bisa diterapkan begitu tab pertama ada.
+        profile_webview: std::cell::RefCell<Option<ICoreWebView2>>,
+        tracking_strict: std::cell::Cell<Option<bool>>,
     }
 
     impl Engine {
@@ -338,6 +396,8 @@ mod imp {
                 tx,
                 ctx,
                 adblock,
+                profile_webview: std::cell::RefCell::new(None),
+                tracking_strict: std::cell::Cell::new(None),
             })
         }
 
@@ -364,6 +424,18 @@ mod imp {
                 .map_err(|_| "controller tab tidak merespons".to_string())?;
             let webview = unsafe { controller.CoreWebView2() }
                 .map_err(|e| err_text("mengambil CoreWebView2", e))?;
+            if self.profile_webview.borrow().is_none() {
+                *self.profile_webview.borrow_mut() = Some(webview.clone());
+                if let Some(strict) = self.tracking_strict.get() {
+                    if let Err(e) = self.set_tracking_prevention(strict) {
+                        emit(
+                            &self.tx,
+                            &self.ctx,
+                            WebEvent::Log(format!("Tracking prevention gagal diterapkan: {e}")),
+                        );
+                    }
+                }
+            }
 
             unsafe {
                 if let Ok(settings) = webview.Settings() {
@@ -404,6 +476,42 @@ mod imp {
                 tab.navigate(url)?;
             }
             Ok(tab)
+        }
+
+        /// Tracking prevention WebView2 lewat profil bersama
+        /// (ICoreWebView2Profile3). Ketat = STRICT, mati = BALANCED
+        /// (bawaan peramban, bukan NONE, supaya tidak lebih longgar
+        /// dari bawaan).
+        pub fn set_tracking_prevention(&self, strict: bool) -> std::result::Result<(), String> {
+            self.tracking_strict.set(Some(strict));
+            let webview = self.profile_webview.borrow().clone();
+            let Some(webview) = webview else {
+                // Belum ada tab; diterapkan saat tab pertama dibuat.
+                return Ok(());
+            };
+            unsafe {
+                let webview13 = webview
+                    .cast::<ICoreWebView2_13>()
+                    .map_err(|e| err_text("profil WebView2 tidak tersedia", e))?;
+                let profile = webview13
+                    .Profile()
+                    .map_err(|e| err_text("mengambil profil WebView2", e))?;
+                let profile3 = profile
+                    .cast::<ICoreWebView2Profile3>()
+                    .map_err(|e| err_text("tracking prevention tidak didukung runtime ini", e))?;
+                let level = if strict {
+                    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
+                } else {
+                    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
+                };
+                profile3
+                    .SetPreferredTrackingPreventionLevel(level)
+                    .map_err(|e| err_text("mengatur tracking prevention", e))
+            }
+        }
+
+        pub fn resolve_permission(&self, req_id: u64, allow: bool) -> bool {
+            resolve_pending_permission(req_id, allow)
         }
     }
 
@@ -470,6 +578,17 @@ mod imp {
                     .controller
                     .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             }
+        }
+        pub fn start_picker(&self) {
+            execute_script(&self.webview, PICKER_SCRIPT);
+        }
+        pub fn picker_cleanup(&self, restore: bool) {
+            let script = if restore {
+                "if(window.__yukisurfPickerCleanup)window.__yukisurfPickerCleanup(true);"
+            } else {
+                "if(window.__yukisurfPickerCleanup)window.__yukisurfPickerCleanup(false);"
+            };
+            execute_script(&self.webview, script);
         }
     }
 
@@ -686,9 +805,14 @@ mod imp {
                 }));
                 let _ = webview.add_NewWindowRequested(&handler, &mut token);
             }
-            // --- Izin: tolak default di milestone ini, catat di log ---
+            // --- Izin situs (milestone 3.1): keputusan tersimpan
+            // dipakai langsung; yang belum ada ditanyakan ke
+            // pengguna lewat panel shell dengan deferral WebView2.
+            // Shell memberi timeout aman (tolak) bila panel diabaikan,
+            // jadi halaman tidak pernah menggantung selamanya.
             {
                 let (tx, ctx) = (tx.clone(), ctx.clone());
+                let adblock = adblock.clone();
                 let handler = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
                         let mut uri = PWSTR::null();
@@ -699,20 +823,85 @@ mod imp {
                         };
                         let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
                         let _ = args.PermissionKind(&mut kind);
-                        let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                        emit(
-                            &tx,
-                            &ctx,
-                            WebEvent::PermissionDenied {
-                                id,
-                                kind: permission_kind_name(kind),
-                                uri,
+                        let host = host_of(&uri);
+                        match adblock.permission_decision(&host, kind.0) {
+                            Some(allow) => {
+                                let _ = args.SetState(if allow {
+                                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                                } else {
+                                    COREWEBVIEW2_PERMISSION_STATE_DENY
+                                });
+                                emit(
+                                    &tx,
+                                    &ctx,
+                                    WebEvent::Log(format!(
+                                        "Izin {} untuk {host}: {} (keputusan tersimpan).",
+                                        permission_kind_name(kind),
+                                        if allow { "diizinkan" } else { "ditolak" }
+                                    )),
+                                );
+                            }
+                            None => match args.GetDeferral() {
+                                Ok(deferral) => {
+                                    let req_id = next_permission_id();
+                                    PENDING_PERMISSIONS.with(|pending| {
+                                        pending
+                                            .borrow_mut()
+                                            .insert(req_id, (args.clone(), deferral));
+                                    });
+                                    emit(
+                                        &tx,
+                                        &ctx,
+                                        WebEvent::PermissionRequest {
+                                            id,
+                                            req_id,
+                                            kind_code: kind.0,
+                                            kind: permission_kind_name(kind),
+                                            host,
+                                            uri,
+                                        },
+                                    );
+                                }
+                                Err(e) => {
+                                    // Tanpa deferral tidak bisa menunggu
+                                    // jawaban: tolak aman + catat.
+                                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                                    emit(
+                                        &tx,
+                                        &ctx,
+                                        WebEvent::PermissionDenied {
+                                            id,
+                                            kind: format!(
+                                                "{} (deferral gagal: {e})",
+                                                permission_kind_name(kind)
+                                            ),
+                                            uri,
+                                        },
+                                    );
+                                }
                             },
-                        );
+                        }
                     }
                     Ok(())
                 }));
                 let _ = webview.add_PermissionRequested(&handler, &mut token);
+            }
+            // --- Pesan dari halaman: hasil element picker ---
+            {
+                let (tx, ctx) = (tx.clone(), ctx.clone());
+                let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args {
+                        let mut message = PWSTR::null();
+                        if args.TryGetWebMessageAsString(&mut message).is_ok() {
+                            handle_picker_message(id, &take_pwstr(message), &tx, &ctx);
+                        }
+                    }
+                    Ok(())
+                }));
+                let _ = webview.add_WebMessageReceived(&handler, &mut token);
+                if let Ok(settings) = webview.Settings() {
+                    let _ = settings.SetIsWebMessageEnabled(true);
+                }
             }
             // --- Proses renderer gagal ---
             {
@@ -995,8 +1184,32 @@ mod imp {
             let _ = args.ResourceContext(&mut context);
             let request_type = request_type_name(context);
             let source_url = adblock.doc_url(id);
+            // Lapisan privasi: cookie pihak ketiga tidak dikirim
+            // (WebView2 tidak punya API blokir cookie pihak ketiga;
+            // header Cookie dibuang di sini, jujur di Pengaturan).
+            if adblock.should_strip_cookies(&url, &source_url) {
+                if let Ok(headers) = request.Headers() {
+                    let cookie = wide("Cookie");
+                    let _ = headers.RemoveHeader(PCWSTR::from_raw(cookie.as_ptr()));
+                }
+            }
             match adblock.check(&url, &source_url, request_type, &method) {
                 Decision::Allow => {}
+                Decision::Redirect { content_type, body } => {
+                    if let Some(response) = body_response(env, &content_type, &body) {
+                        let _ = args.SetResponse(&response);
+                    }
+                    emit(
+                        tx,
+                        ctx,
+                        WebEvent::Blocked {
+                            id,
+                            source_host: host_of(&source_url),
+                            url,
+                            kind: format!("{request_type} (redirect jinak)"),
+                        },
+                    );
+                }
                 Decision::Rewrite(rewritten) => {
                     // $removeparam: parameter pelacak dibuang.
                     let wide_url = wide(&rewritten);
@@ -1060,6 +1273,33 @@ mod imp {
             env.CreateWebResourceResponse(
                 stream.as_ref(),
                 status,
+                PCWSTR::from_raw(reason.as_ptr()),
+                PCWSTR::from_raw(headers.as_ptr()),
+            )
+            .ok()
+        }
+    }
+
+    /// Respons $redirect: isi sumber daya jinak apa adanya.
+    fn body_response(
+        env: &ICoreWebView2Environment,
+        content_type: &str,
+        body: &[u8],
+    ) -> Option<ICoreWebView2WebResourceResponse> {
+        let stream: Option<IStream> = if body.is_empty() {
+            None
+        } else {
+            unsafe { SHCreateMemStream(Some(body)) }
+        };
+        let reason = wide("OK");
+        let headers = wide(&format!(
+            "Content-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store",
+            body.len()
+        ));
+        unsafe {
+            env.CreateWebResourceResponse(
+                stream.as_ref(),
+                200,
                 PCWSTR::from_raw(reason.as_ptr()),
                 PCWSTR::from_raw(headers.as_ptr()),
             )
@@ -1161,6 +1401,13 @@ mod imp {
                 &scriptlet_script(&host, &resources.script),
             );
         }
+        if !resources.procedural.is_empty() {
+            add_document_created_script(
+                webview,
+                cosmetic,
+                &crate::adblock::procedural_script(&host, &resources.procedural),
+            );
+        }
         emit(
             tx,
             ctx,
@@ -1238,6 +1485,12 @@ mod imp {
                 &cosmetic_script(&host, "yukisurf-cosmetic", &resources.css),
             );
         }
+        if !resources.procedural.is_empty() {
+            execute_script(
+                webview,
+                &crate::adblock::procedural_script(&host, &resources.procedural),
+            );
+        }
         if resources.generichide {
             return;
         }
@@ -1287,4 +1540,159 @@ mod imp {
             let _ = webview.ExecuteScript(PCWSTR::from_raw(wide_script.as_ptr()), &handler);
         }
     }
+    // --- Permintaan izin yang menunggu jawaban pengguna ---
+    // Args + deferral COM hanya hidup di thread UI, jadi disimpan
+    // thread-local; shell menjawab lewat resolve_permission.
+    thread_local! {
+        static PENDING_PERMISSIONS: RefCell<
+            std::collections::HashMap<
+                u64,
+                (
+                    ICoreWebView2PermissionRequestedEventArgs,
+                    ICoreWebView2Deferral,
+                ),
+            >,
+        > = RefCell::new(std::collections::HashMap::new());
+    }
+
+    fn next_permission_id() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn resolve_pending_permission(req_id: u64, allow: bool) -> bool {
+        let entry = PENDING_PERMISSIONS.with(|pending| pending.borrow_mut().remove(&req_id));
+        match entry {
+            Some((args, deferral)) => unsafe {
+                let _ = args.SetState(if allow {
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                } else {
+                    COREWEBVIEW2_PERMISSION_STATE_DENY
+                });
+                let _ = deferral.Complete();
+                true
+            },
+            None => false,
+        }
+    }
+
+    /// Pesan element picker dari halaman (JSON lewat
+    /// chrome.webview.postMessage). Pesan lain diabaikan.
+    fn handle_picker_message(id: u64, message: &str, tx: &EventTx, ctx: &egui::Context) {
+        #[derive(serde::Deserialize)]
+        struct PickerMessage {
+            #[serde(rename = "type")]
+            kind: String,
+            #[serde(default)]
+            host: String,
+            #[serde(default)]
+            node: Option<crate::adblock::PickerNode>,
+            #[serde(default)]
+            ancestors: Vec<crate::adblock::PickerNode>,
+        }
+        let Ok(parsed) = serde_json::from_str::<PickerMessage>(message) else {
+            return;
+        };
+        match parsed.kind.as_str() {
+            "yukisurf-picker-picked" => {
+                if let Some(node) = parsed.node {
+                    emit(
+                        tx,
+                        ctx,
+                        WebEvent::PickerPicked {
+                            id,
+                            host: parsed.host,
+                            node,
+                            ancestors: parsed.ancestors,
+                        },
+                    );
+                }
+            }
+            "yukisurf-picker-cancelled" => {
+                emit(tx, ctx, WebEvent::PickerCancelled { id });
+            }
+            _ => {}
+        }
+    }
+
+    /// Element picker (milestone 3.1): sorot elemen di bawah
+    /// kursor, klik memilih + menyembunyikan sebagai pratinjau,
+    /// Esc membatalkan. Data elemen (tag/id/class/leluhur) dikirim
+    /// ke shell; selector stabil dibangun di Rust (teruji unit).
+    const PICKER_SCRIPT: &str = r#"
+(function(){
+  try{
+    if(window.__yukisurfPickerCleanup)window.__yukisurfPickerCleanup(true);
+    var overlay=document.createElement('div');
+    overlay.id='yukisurf-picker-overlay';
+    overlay.style.cssText='position:fixed;z-index:2147483647;pointer-events:none;'+
+      'border:2px solid #7FD4FF;background:rgba(127,212,255,0.18);display:none;';
+    var banner=document.createElement('div');
+    banner.id='yukisurf-picker-banner';
+    banner.textContent='Klik elemen yang mau disembunyikan — Esc untuk batal';
+    banner.style.cssText='position:fixed;z-index:2147483647;left:50%;top:14px;'+
+      'transform:translateX(-50%);background:#0B1220;color:#EAF4FF;'+
+      'border:1px solid #7FD4FF;border-radius:12px;padding:8px 14px;'+
+      'font:14px system-ui,sans-serif;pointer-events:none;';
+    document.documentElement.appendChild(overlay);
+    document.documentElement.appendChild(banner);
+    var current=null, preview=null, previewDisplay='';
+    function nodeData(el){
+      var nth=1, sib=el;
+      while((sib=sib.previousElementSibling)){if(sib.tagName===el.tagName)nth++;}
+      return {tag:el.tagName||'',id:el.id||'',
+        classes:el.classList?Array.prototype.slice.call(el.classList):[],nth:nth};
+    }
+    function onMove(e){
+      var el=document.elementFromPoint(e.clientX,e.clientY);
+      if(!el||el===overlay||el===banner)return;
+      current=el;
+      var r=el.getBoundingClientRect();
+      overlay.style.display='block';
+      overlay.style.left=r.left+'px';overlay.style.top=r.top+'px';
+      overlay.style.width=r.width+'px';overlay.style.height=r.height+'px';
+    }
+    function cleanup(restore){
+      document.removeEventListener('mousemove',onMove,true);
+      document.removeEventListener('click',onClick,true);
+      document.removeEventListener('keydown',onKey,true);
+      if(overlay.parentNode)overlay.parentNode.removeChild(overlay);
+      if(banner.parentNode)banner.parentNode.removeChild(banner);
+      if(restore&&preview){preview.style.display=previewDisplay;}
+      preview=null;current=null;
+      window.__yukisurfPickerCleanup=null;
+    }
+    window.__yukisurfPickerCleanup=cleanup;
+    function onClick(e){
+      if(!current)return;
+      e.preventDefault();e.stopPropagation();
+      var el=current;
+      var ancestors=[],p=el.parentElement;
+      while(p&&ancestors.length<6){ancestors.push(nodeData(p));p=p.parentElement;}
+      preview=el;previewDisplay=el.style.display||'';
+      el.style.setProperty('display','none','important');
+      overlay.style.display='none';
+      banner.textContent='Elemen disembunyikan sebagai pratinjau — Simpan atau Batal di panel YukiSurf';
+      document.removeEventListener('mousemove',onMove,true);
+      document.removeEventListener('click',onClick,true);
+      try{
+        window.chrome.webview.postMessage(JSON.stringify({
+          type:'yukisurf-picker-picked',host:location.hostname,
+          node:nodeData(el),ancestors:ancestors}));
+      }catch(err){}
+    }
+    function onKey(e){
+      if(e.key==='Escape'){
+        cleanup(true);
+        try{window.chrome.webview.postMessage(JSON.stringify(
+          {type:'yukisurf-picker-cancelled'}));}catch(err){}
+      }
+    }
+    document.addEventListener('mousemove',onMove,true);
+    document.addEventListener('click',onClick,true);
+    document.addEventListener('keydown',onKey,true);
+  }catch(err){}
+})();
+"#;
 }

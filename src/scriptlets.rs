@@ -972,3 +972,104 @@ function setConstant(chain = '', value = '') {
         );
     }
 }
+
+/// Sumber daya redirect uBlock Origin (milestone 3.1, $redirect):
+/// manifest `redirect-resources.js` + berkas jinak di
+/// `src/web_accessible_resources/` (noop.js, 1x1.gif, google-ima.js,
+/// fuckadblock.js-3.2.0, dst.). Diunduh dari sumber resmi, tidak
+/// dibundel (GPL-3.0).
+pub const UBO_REDIRECT_MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/gorhill/uBlock/master/src/js/redirect-resources.js";
+pub const UBO_WAR_BASE: &str =
+    "https://raw.githubusercontent.com/gorhill/uBlock/master/src/web_accessible_resources/";
+
+/// Parse manifest redirect uBO: daftar (nama berkas, alias).
+/// Formatnya `export default new Map([ [ 'noop.js', { alias:
+/// 'noopjs', data: 'text' } ], ... ])`.
+pub fn parse_redirect_manifest(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut entries = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[ '") {
+        let after = &rest[start + 3..];
+        let Some(end_quote) = after.find('\'') else {
+            break;
+        };
+        let name = &after[..end_quote];
+        // Nama berkas sumber daya: tanpa spasi, ada titik ekstensi.
+        if name.is_empty() || name.contains(char::is_whitespace) || !name.contains('.') {
+            rest = &after[end_quote + 1..];
+            continue;
+        }
+        let body_start = end_quote + 1;
+        let body_end = after[body_start..]
+            .find("} ]")
+            .map(|pos| body_start + pos)
+            .unwrap_or(after.len());
+        let body = &after[body_start..body_end];
+        let mut aliases = Vec::new();
+        if let Some(alias_pos) = body.find("alias:") {
+            let alias_part = &body[alias_pos + 6..];
+            // Alias berupa string tunggal atau array string; ambil
+            // semua string berkutip sebelum properti berikutnya.
+            let alias_end = alias_part.find("data:").unwrap_or(alias_part.len());
+            let alias_text = &alias_part[..alias_end];
+            let mut scan = alias_text;
+            while let Some(q1) = scan.find('\'') {
+                let after_q = &scan[q1 + 1..];
+                let Some(q2) = after_q.find('\'') else { break };
+                let alias = &after_q[..q2];
+                if !alias.is_empty() {
+                    aliases.push(alias.to_string());
+                }
+                scan = &after_q[q2 + 1..];
+            }
+        }
+        entries.push((name.to_string(), aliases));
+        rest = &after[body_end.min(after.len())..];
+    }
+    entries
+}
+
+/// Bangun Resource redirect dari berkas WAR yang terunduh.
+/// Mime ditentukan ekstensi; ekstensi tak dikenal dilewati.
+pub fn redirect_resource(name: &str, aliases: Vec<String>, bytes: &[u8]) -> Option<Resource> {
+    let mime = match name.rsplit('.').next().unwrap_or("") {
+        "js" => MimeType::ApplicationJavascript,
+        "css" => MimeType::TextCss,
+        "gif" => MimeType::ImageGif,
+        "png" => MimeType::ImagePng,
+        "html" => MimeType::TextHtml,
+        "json" => MimeType::ApplicationJson,
+        "mp3" => MimeType::AudioMp3,
+        "mp4" => MimeType::VideoMp4,
+        "txt" | "xml" => MimeType::TextPlain,
+        _ => return None,
+    };
+    Some(Resource {
+        name: name.to_string(),
+        aliases,
+        kind: ResourceType::Mime(mime),
+        content: base64_encode(bytes),
+        dependencies: Vec::new(),
+        permission: PermissionMask::default(),
+    })
+}
+#[cfg(test)]
+mod redirect_tests {
+    use super::*;
+
+    #[test]
+    fn parse_redirect_manifest_fixture() {
+        let text = "export default new Map([\n [ 'noop.js', { alias: 'noopjs', data: 'text' } ],\n [ '1x1.gif', { alias: '1x1-transparent.gif', data: 'blob' } ],\n [ 'google-ima.js', { alias: [ 'google-ima3', 'ima3' ], data: 'text' } ],\n]);";
+        let entries = parse_redirect_manifest(text);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].0, "noop.js");
+        assert_eq!(entries[0].1, vec!["noopjs".to_string()]);
+        assert_eq!(entries[2].1.len(), 2);
+        let resource =
+            redirect_resource("noop.js", entries[0].1.clone(), b"(function(){})();").unwrap();
+        assert_eq!(resource.name, "noop.js");
+        assert_eq!(base64_encode(b"noop"), "bm9vcA==");
+        assert!(redirect_resource("aneh.xyz", Vec::new(), b"x").is_none());
+    }
+}

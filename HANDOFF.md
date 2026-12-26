@@ -58,8 +58,9 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   worker thread dengan `UpdateEvent` ke shell. `CURRENT_VERSION`
   naik bersamaan tag rilis; nomor versi hanya tampil di bagian
   Pembaruan. Tidak ada update diam-diam.
-- `src/adblock.rs` — adblock milestone 2+3: definisi 8 daftar
-  filter dan 2 sumber scriptlet + URL sumber resmi, unduhan worker
+- `src/adblock.rs` — adblock milestone 2+3+3.1: definisi 13
+  daftar filter dan 3 sumber scriptlet/redirect + URL resmi,
+  unduhan worker
   thread ke `filters/` + `metadata.json`, validasi unduhan (bukan
   HTML, tidak terpotong: content-length + baris terakhir utuh),
   cache kompilasi `engine.dat`/`engine.key` (hash isi daftar dan
@@ -109,16 +110,20 @@ Detail WebView2 yang penting:
   (Ctrl+T/W/L/R, F5, Ctrl+Tab/Shift+Tab, Ctrl+1..9); saat fokus di
   shell ditangani egui. Keduanya harus tetap jalan — tes di dalam
   dan di luar halaman.
-- Izin situs (kamera/mikrofon/lokasi/notifikasi/dll.) ditolak
-  bawaan di milestone 1 dan dicatat di log; pengaturan per situs
-  tertunda eksplisit ke milestone 3.1.
+- Izin situs (kamera/mikrofon/lokasi/notifikasi/dll.) sejak
+  milestone 3.1 ditanyakan per situs lewat panel shell dengan
+  deferral WebView2 (Izinkan sekali/Selalu/Tolak/Selalu tolak);
+  keputusan tersimpan di config `site_permissions` dipakai
+  langsung, panel yang diabaikan 60 detik ditolak otomatis +
+  tercatat, semua keputusan masuk log. Args+deferral COM disimpan
+  thread-local di `web.rs` karena hanya hidup di thread UI.
 - Unduhan dasar: `DownloadStarting` diarahkan ke folder Downloads
   pengguna (nama unik bila bentrok), dialog bawaan disembunyikan,
   status dicatat di log. Download manager penuh milestone 4.
 - Favicon lewat `ICoreWebView2_15::GetFavicon` (PNG) saat
   `FaviconChanged`; sebelum ada favicon, tab menampilkan inisial.
 
-## Adblock (milestone 2+3 selesai; lanjut milestone 3.1)
+## Adblock (milestone 2+3+3.1 selesai; modul ditutup)
 
 Mesin `adblock` 0.14 (adblock-rust Brave, MPL-2.0) tanpa feature
 `single-thread` agar Engine Send+Sync (dikompilasi worker, dipakai
@@ -132,10 +137,13 @@ diblokir** (keputusan milestone 2: navigasi pengguna selalu jalan;
 $document main-frame tidak ditegakkan, $generichide tetap bekerja
 lewat kosmetik). Request terblokir dijawab respons kosong sesuai
 tipe: script/style kosong, gambar GIF 1x1 transparan, subdocument
-HTML kosong, sisanya 204. Redirect resource ($redirect) belum
-belum dilayani sebagai respons pengganti; request-nya tetap
-diblokir kosong. Sumber daya scriptlet sekarang tersedia, tetapi
-jalur `$redirect` belum dihubungkan ke `WebResourceRequested`.
+HTML kosong, sisanya 204. Sejak milestone 3.1 `$redirect`/`$redirect-rule` dilayani:
+sumber daya jinak uBO (manifest `redirect-resources.js` + berkas
+`web_accessible_resources/`, diunduh ke
+`filters/scriptlets/redirect/`, tidak dibundel) dijawab sebagai
+respons pengganti lewat `WebResourceRequested`; log diblokir
+menandai "(redirect jinak)". Data URI dari mesin didekode di
+`adblock::decode_data_uri`.
 
 Cosmetic: CSS spesifik situs disuntik dua jalur — script
 `AddScriptToExecuteOnDocumentCreated` dipasang di
@@ -145,7 +153,13 @@ membuangnya) dan `ExecuteScript` di NavigationCompleted/
 SourceChanged sebagai jaminan + rute SPA. Selector generik:
 class/id halaman dikumpulkan sekali per navigasi (dibatasi
 2000+2000) lalu `hidden_class_id_selectors`, kecuali $generichide.
-Filter prosedural yang bisa jadi CSS murni ikut dipakai. Situs
+Filter prosedural yang bisa jadi CSS murni ikut dipakai; sisanya
+sejak 3.1 diterapkan mesin prosedural JS (`adblock::
+procedural_script`: :has-text/:matches-attr/:matches-css
+(-before/-after)/:matches-path/:min-text-length/:upward/:xpath +
+aksi remove/remove-attr/remove-class/style, cek host, tanda
+anti-dobel per tanda tangan filter, MutationObserver throttle
+250ms, batas 5000 elemen). Situs
 dengan ribuan selector spesifik (mis. detik.com ±5 ribu) berarti
 script kosmetik besar; pantau di perangkat pemilik.
 
@@ -156,8 +170,17 @@ di Pengaturan > Adblock. Daftar: uBlock filters/privacy/badware/
 quick-fixes (ublockorigin.github.io/uAssets), EasyList,
 EasyPrivacy (easylist.to), Fanboy Annoyance termasuk anti-cookie
 (secure.fanboy.co.nz), ABPindo (raw.githubusercontent.com).
-Pembaruan manual lewat tombol; auto-update terjadwal tertunda ke
-milestone 3.1.
+Pembaruan manual lewat tombol; sejak 3.1 juga auto-update
+terjadwal bila >24 jam (toggle `filter_auto_update`, status
+`filter_last_update_*`, mesin lama tetap jalan selama unduhan).
+Daftar 3.1: uBlock Annoyances + Cookie Notices dan Adblock
+Warning Removal menyala bawaan; AdGuard Base + Tracking
+Protection bawaan mati (config `disabled_lists`, agresif/
+tumpang tindih). Semua daftar punya toggle persisten; yang mati
+tidak diunduh/dikompilasi (status Disabled). URL baru terverifikasi
+HTTP 200 + header judul 2026-12-26. Annoyances memakai berkas
+`annoyances-others.txt`/`annoyances-cookies.txt` langsung karena
+`annoyances.txt` hanya berisi `!#include`.
 Gagal unduh: salinan lama dipakai bila ada (status "salinan
 lama"), kalau tidak ada sama sekali browser jalan tanpa adblock
 dan kegagalan tampil di Pengaturan + log, ada tombol coba lagi.
@@ -204,15 +227,31 @@ log diblokir 300 baris terakhir (collapsible `blocked_log_open`
 diingat, salin/bersihkan; log utama hanya ringkasan per halaman
 agar berkas tidak banjir). Config lama terbaca via default serde.
 
+Milestone 3.1 menutup modul: element picker (panel perisai,
+JS di `web.rs` mengirim tag/id/class/leluhur lewat
+chrome.webview.postMessage, selector stabil dibangun murni di
+`adblock::build_picker_selector`, pratinjau sembunyi, Simpan/
+Batal), aturan kustom tervalidasi `parse_filter` (penolakan
+tampil + log, tanpa izin tepercaya, ikut kompilasi mesin lewat
+`PrepareOptions.user_rules` bersama aturan picker), log diblokir
+digabung ×N (`BlockedLog`, kunci tanpa query), dan lapisan
+privasi: tracking prevention ketat via `ICoreWebView2Profile3`
+(bawaan menyala; mati = Balanced, bukan None), pembersihan
+parameter pelacak URL di navigasi utama + sub-sumber daya
+(bawaan menyala), opsi jangan kirim cookie pihak ketiga (bawaan
+MATI: bisa merusak login embed; WebView2 tidak punya API blokir
+penyimpanan cookie pihak ketiga, jadi header Cookie dibuang di
+WebResourceRequested — label UI mengatakan apa adanya). Whitelist
+per situs mengecualikan pembersihan parameter/cookie.
+
 Jujur soal batas: iklan first-party (Spotify/YouTube) perang
-kucing-tikus, tidak ada jaminan 100%. Konteks milestone 3 adalah
-uji pemilik 7/10 lagu YouTube Music kena iklan di milestone 2.1
-lawan 2/10 di Brave; targetnya mendekati Brave pada lagu yang sama,
-bukan janji bebas iklan. Spotify/YouTube/YouTube Music/GitHub/
-Discord web tidak boleh rusak: tidak ada aturan kustom agresif di
-luar daftar resmi, exception daftar dihormati. Element picker,
-aturan kustom pengguna, auto-update terjadwal, dan izin per situs
-tetap tertunda eksplisit ke milestone 3.1; Mode Beku milestone 4.
+kucing-tikus, tidak ada jaminan 100%. Uji pemilik milestone 3:
+YouTube 4/10, YouTube Music 3/10 (dari 7/10), Spotify 3/10 (dari
+8/10) kena iklan lawan Brave 2/10. Spotify/YouTube/YouTube
+Music/GitHub/Discord web tidak boleh rusak: exception daftar
+dihormati, endpoint esensial diuji di uji live. CNAME uncloaking
+DITUNDA eksplisit (pemeriksaan DNS per request: latensi +
+privasi); Mode Beku milestone 4.
 
 ## Mode Beku (milestone 4) — spesifikasi terkunci
 

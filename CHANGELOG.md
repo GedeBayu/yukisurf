@@ -1,5 +1,57 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.3.1 — Tutup modul adblock + penguatan maksimal
+
+- **Element picker**: tombol "Sembunyikan elemen" di panel perisai;
+  hover menyorot, klik menyembunyikan sebagai pratinjau, Simpan/
+  Batal di panel, Esc membatalkan. Aturan `host##selector` dengan
+  selector stabil (id/class bermakna, token acak dihindari)
+  tersimpan persisten dan bisa dihapus di Pengaturan > Adblock.
+- **Aturan kustom**: editor di Pengaturan > Adblock dengan
+  validasi mesin adblock; penolakan tampil + tercatat di log,
+  tidak diam-diam. Aktif/nonaktif/hapus berlaku langsung tanpa
+  restart, persisten melewati update, tanpa izin tepercaya.
+- **Auto-update daftar filter + scriptlet** bila >24 jam, di latar
+  belakang (mesin lama tetap jalan), toggle persisten, status
+  pembaruan terakhir tampil, gagal unduh mempertahankan salinan
+  lama + tercatat. Tombol manual tetap ada.
+- **Izin situs per situs**: kamera/mikrofon/lokasi/notifikasi/dll.
+  ditanyakan lewat panel (Izinkan sekali / Selalu izinkan / Tolak
+  / Selalu tolak) dengan deferral WebView2; tanpa jawaban 60 detik
+  ditolak otomatis + tercatat. Keputusan "selalu" persisten per
+  host dan bisa dicabut di Pengaturan.
+- **Log request diblokir dirapikan**: baris berulang (mis.
+  `api/stats/qoe` tiap 10 detik) digabung satu baris hitungan ×N.
+- **$redirect**: script iklan yang diblokir diganti sumber daya
+  jinak uBlock Origin (noop.js, google-ima.js, fuckadblock, 1x1
+  gif, dst.; manifest + berkas web_accessible_resources diunduh
+  dari sumber resmi, tidak dibundel), bukan respons kosong.
+- **Filter prosedural penuh**: `:has-text`, `:matches-attr`,
+  `:matches-css(-before/-after)`, `:matches-path`,
+  `:min-text-length`, `:upward`, `:xpath`, dan aksi
+  remove/remove-attr/remove-class/style diterapkan mesin JS
+  terjaga host, anti-dobel, MutationObserver ter-throttle.
+- **Daftar tambahan + toggle per daftar**: uBlock Annoyances +
+  Cookie Notices dan Adblock Warning Removal menyala bawaan;
+  AdGuard Base + Tracking Protection tersedia tapi bawaan mati
+  (agresif/tumpang tindih). Semua daftar bisa dimatikan/dinyalakan
+  persisten, berlaku tanpa restart, diunduh dari sumber resmi,
+  atribusi tampil. Izin scriptlet tepercaya tetap hanya daftar uBO.
+- **Lapisan privasi**: tracking prevention ketat WebView2
+  (bawaan menyala), pembersihan parameter pelacak URL (utm_*,
+  fbclid, gclid, dst.; bawaan menyala), dan opsi jangan kirim
+  cookie pihak ketiga (bawaan mati karena bisa merusak login
+  embed; WebView2 tidak menyediakan pemblokiran penyimpanan
+  cookie, jadi header Cookie pihak ketiga yang dibuang). Situs
+  whitelist bebas dari pembersihan parameter/cookie.
+- **CNAME uncloaking ditunda eksplisit** (latensi/privasi DNS);
+  Mode Beku tetap milestone 4. Konteks uji pemilik milestone 3:
+  YouTube 4/10, YouTube Music 3/10, Spotify 3/10 kena iklan lawan
+  Brave 2/10; ukur ulang dengan 10 lagu yang sama.
+
+Update dari milestone 3 cukup dua klik di Pengaturan > Pembaruan.
+Lihat ROADMAP.md.
+
 ## v0.1.0-milestone.3 — Scriptlet anti-iklan
 
 - Aturan scriptlet `##+js(...)` dari daftar filter sekarang benar-

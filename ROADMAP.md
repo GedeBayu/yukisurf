@@ -97,13 +97,34 @@ dan ditutup sebelum pindah modul berikutnya; jangan melompat.
       sama, bukan jaminan bebas iklan 100% karena iklan
       first-party tetap kucing-kucingan
 
-## Milestone 3.1 — Adblock lanjut (tertunda eksplisit)
+## Milestone 3.1 — Adblock lanjut + penguatan maksimal (selesai)
 
-- [ ] Element picker + aturan kustom pengguna
-- [ ] Auto-update daftar filter dan sumber daya scriptlet
-      terjadwal
-- [ ] Pengaturan izin situs per situs (ganti tolak-bawaan
-      milestone 1)
+- [x] Element picker (sorot hover, klik, pratinjau, Simpan/Batal,
+      Esc) + aturan kustom pengguna tervalidasi (penolakan tampil
+      + tercatat), aktif/nonaktif/hapus, berlaku tanpa restart,
+      persisten; daftar aturan picker/kustom di Pengaturan
+- [x] Auto-update daftar filter dan sumber daya scriptlet
+      terjadwal (>24 jam, latar belakang, toggle, status terakhir,
+      gagal = salinan lama + log)
+- [x] Pengaturan izin situs per situs (panel Izinkan sekali /
+      Selalu / Tolak, deferral, timeout 60 detik = tolak,
+      keputusan persisten bisa dicabut)
+- [x] Log request diblokir: baris berulang digabung hitungan ×N
+- [x] $redirect sumber daya jinak uBO (manifest +
+      web_accessible_resources diunduh dari sumber resmi)
+- [x] Filter prosedural penuh lewat mesin JS terjaga host
+      (:has-text/:xpath/:upward/:matches-*/aksi remove/style)
+- [x] Daftar tambahan: uBlock Annoyances + Cookie Notices,
+      Adblock Warning Removal (menyala bawaan); AdGuard Base +
+      Tracking Protection (bawaan mati, agresif); toggle per
+      daftar persisten untuk semua daftar
+- [x] Lapisan privasi: tracking prevention ketat, pembersihan
+      parameter pelacak URL, opsi jangan kirim cookie pihak
+      ketiga (bawaan mati); whitelist mengecualikan
+- [ ] CNAME uncloaking — DITUNDA eksplisit: membongkar tracker
+      yang menyamar sebagai subdomain butuh pemeriksaan DNS per
+      request (ongkos latensi + privasi DNS); dinilai lagi setelah
+      milestone 4
 
 ## Milestone 4 — Kebutuhan harian + tab tidur + Mode Beku
 

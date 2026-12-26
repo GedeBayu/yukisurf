@@ -9,14 +9,104 @@ use std::time::{Duration, Instant};
 
 use crate::adblock::{
     blocked_log_key, build_picker_selector, filter_update_due, host_matches, host_of, now_unix,
-    strip_tracking_params, validate_custom_rule, AdblockShared, BlockedLog, FilterEvent, ListState,
-    ListStatus, PrepareOptions, LISTS, SCRIPTLET_SOURCES,
+    strip_tracking_params, validate_custom_rule, AdblockShared, BlockedLog, FilterEvent, ListDef,
+    ListState, ListStatus, PrepareOptions, LISTS, SCRIPTLET_SOURCES,
 };
 use crate::address::{fallback_title, resolve_input, SearchEngine, NEW_TAB_URL};
 use crate::store::{Config, CustomRule, Session, SessionTab, SitePermission, Store};
 use crate::theme;
 use crate::updater::{self, Release, UpdateEvent};
 use crate::web::{Engine, EventTx, Shortcut, TabView, WebEvent};
+
+/// Layout Pengaturan pilihan B (milestone 3.1.2, dipilih pemilik
+/// dari tiga pilihan): sidebar kategori tetap di kiri + isi kanan
+/// memakai sisa lebar penuh. Jendela sempit (<900): kategori jadi
+/// baris tombol di atas, isi satu kolom selebar jendela.
+/// Mengembalikan (lebar sidebar, lebar isi, ringkas?) termasuk
+/// padding halaman 16+16 dan celah sidebar-isi 12.
+fn settings_layout(available_width: f32) -> (f32, f32, bool) {
+    let content = (available_width - 32.0).max(280.0);
+    if available_width >= 900.0 {
+        let sidebar = 196.0;
+        (sidebar, content - 12.0 - sidebar, false)
+    } else {
+        (0.0, content, true)
+    }
+}
+
+/// Lebar kolom tabel daftar filter (toggle | nama | status |
+/// jumlah | tanggal) terkunci sejajar; nama mengambil sisa lebar
+/// supaya nama panjang AdGuard tidak kepotong. None = kartu
+/// terlalu sempit untuk tabel, pakai entri bertumpuk.
+fn filter_table_columns(card_inner_width: f32) -> Option<(f32, f32, f32, f32)> {
+    if card_inner_width < 620.0 {
+        return None;
+    }
+    let status = 170.0;
+    let count = 150.0;
+    let date = 92.0;
+    let toggle = 28.0;
+    let gaps = 4.0 * 10.0;
+    let name = card_inner_width - toggle - status - count - date - gaps;
+    Some((name, status, count, date))
+}
+
+/// Kategori halaman Pengaturan (sidebar pilihan B).
+#[derive(Clone, Copy, PartialEq)]
+enum SettingsCategory {
+    General,
+    Adblock,
+    Permissions,
+    Update,
+    Data,
+}
+
+impl SettingsCategory {
+    const ALL: [SettingsCategory; 5] = [
+        SettingsCategory::General,
+        SettingsCategory::Adblock,
+        SettingsCategory::Permissions,
+        SettingsCategory::Update,
+        SettingsCategory::Data,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsCategory::General => "Umum",
+            SettingsCategory::Adblock => "Adblock",
+            SettingsCategory::Permissions => "Izin situs",
+            SettingsCategory::Update => "Pembaruan",
+            SettingsCategory::Data => "Data",
+        }
+    }
+}
+
+/// Teks status/jumlah/tanggal satu daftar untuk tabel & entri.
+fn filter_status_texts(status: Option<&ListStatus>) -> (String, String, String) {
+    let state_text = match status.map(|s| &s.state) {
+        Some(ListState::Active) => "aktif".to_string(),
+        Some(ListState::Downloading) => "mengunduh…".to_string(),
+        Some(ListState::Unknown) => "belum diunduh".to_string(),
+        Some(ListState::Disabled) => "mati (pilihanmu)".to_string(),
+        Some(ListState::Failed(reason)) => format!("gagal: {reason}"),
+        Some(ListState::Stale(reason)) => format!("salinan lama (unduh gagal: {reason})"),
+        None => "belum diunduh".to_string(),
+    };
+    let rules = status.map(|s| s.rule_count).unwrap_or(0);
+    let note = status.map(|s| s.note.clone()).unwrap_or_default();
+    let count_text = if !note.is_empty() {
+        note
+    } else if rules > 0 {
+        format!("{rules} aturan")
+    } else {
+        "—".to_string()
+    };
+    let updated = status
+        .and_then(|s| s.updated_at.clone())
+        .map(|t| t.split(' ').next().unwrap_or("").to_string())
+        .unwrap_or_else(|| "—".to_string());
+    (state_text, count_text, updated)
+}
 
 const RUNTIME_DOWNLOAD_URL: &str = "https://developer.microsoft.com/en-us/microsoft-edge/webview2/";
 
@@ -94,6 +184,7 @@ pub struct YukiSurfApp {
     new_tab_address_id: egui::Id,
     focus_address: bool,
     panel: Panel,
+    settings_category: SettingsCategory,
     log: Vec<String>,
     engine: Option<Engine>,
     runtime: RuntimeState,
@@ -176,6 +267,7 @@ impl YukiSurfApp {
             new_tab_address_id: egui::Id::unique("yukisurf-new-tab-address"),
             focus_address: false,
             panel: Panel::None,
+            settings_category: SettingsCategory::General,
             log: Vec::new(),
             engine: None,
             runtime: RuntimeState::Unknown,
@@ -1603,97 +1695,219 @@ impl YukiSurfApp {
     }
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_salt("settings-scroll")
-            .show(ui, |ui| {
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(16.0);
-                    ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new("Pengaturan")
-                                .size(24.0)
-                                .strong()
-                                .color(theme::TEXT),
-                        );
-                        ui.add_space(10.0);
-                        theme::glass_card().show(ui, |ui| {
-                            ui.set_width(520.0);
-                            ui.label(egui::RichText::new("Mesin pencari").strong());
-                            let mut changed = false;
-                            for engine in [
-                                SearchEngine::DuckDuckGo,
-                                SearchEngine::Google,
-                                SearchEngine::Bing,
-                            ] {
-                                if ui
-                                    .radio_value(
-                                        &mut self.config.search_engine,
-                                        engine,
-                                        engine.label(),
-                                    )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                            }
-                            ui.add_space(8.0);
-                            if ui
-                                .checkbox(
-                                    &mut self.config.restore_session,
-                                    "Pulihkan tab dari sesi sebelumnya saat dibuka",
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                            if ui
-                                .checkbox(&mut self.config.log_open, "Tampilkan panel log")
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                            if changed {
-                                self.save_config();
-                                self.log_line("Pengaturan disimpan.".to_string());
-                            }
+        let (sidebar_width, content_width, compact) = settings_layout(ui.available_width());
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - 16.0).max(280.0));
+                ui.label(
+                    egui::RichText::new("Pengaturan")
+                        .size(24.0)
+                        .strong()
+                        .color(theme::TEXT),
+                );
+                ui.add_space(10.0);
+                if compact {
+                    // Jendela sempit: kategori jadi baris tombol di
+                    // atas, isi satu kolom selebar jendela.
+                    self.settings_category_bar(ui);
+                    ui.add_space(10.0);
+                    self.settings_content(ui, content_width);
+                } else {
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(sidebar_width);
+                            self.settings_sidebar(ui, sidebar_width);
                         });
                         ui.add_space(12.0);
-                        self.adblock_section(ui);
-                        ui.add_space(12.0);
-                        self.update_section(ui);
-                        ui.add_space(12.0);
-                        theme::glass_card().show(ui, |ui| {
-                            ui.set_width(520.0);
-                            ui.label(egui::RichText::new("Data").strong());
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Folder data: {}",
-                                    self.store.dir.display()
-                                ))
-                                .color(theme::TEXT_DIM)
-                                .small(),
-                            );
-                            let status = match &self.runtime {
-                                RuntimeState::Ready => "Mesin web: siap",
-                                RuntimeState::Missing(_) => "Mesin web: komponen belum ditemukan",
-                                RuntimeState::Failed(_) => "Mesin web: gagal dimulai (lihat log)",
-                                RuntimeState::Unknown => "Mesin web: memeriksa…",
-                            };
-                            ui.label(egui::RichText::new(status).color(theme::TEXT_DIM).small());
-                            ui.label(
-                                egui::RichText::new(
-                                    "Izin kamera, mikrofon, lokasi, dan notifikasi ditanyakan \
-                                     per situs; tanpa jawaban ditolak dan dicatat di log.",
-                                )
-                                .color(theme::TEXT_DIM)
-                                .small(),
-                            );
+                        ui.vertical(|ui| {
+                            ui.set_width(content_width);
+                            self.settings_content(ui, content_width);
                         });
-                        ui.add_space(16.0);
                     });
-                });
+                }
             });
+        });
+    }
+
+    /// Sidebar kategori tetap (pilihan B): terpilih tersorot
+    /// aksen ice-blue, klik berpindah isi kanan.
+    fn settings_sidebar(&mut self, ui: &mut egui::Ui, width: f32) {
+        theme::glass_card().show(ui, |ui| {
+            ui.set_width((width - 32.0).max(120.0));
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for category in SettingsCategory::ALL {
+                let selected = self.settings_category == category;
+                let text = egui::RichText::new(category.label())
+                    .color(if selected { theme::ACCENT } else { theme::TEXT })
+                    .strong();
+                let button = egui::Button::new(text)
+                    .fill(if selected {
+                        egui::Color32::from_rgba_unmultiplied(127, 212, 255, 45)
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
+                    .stroke(if selected {
+                        egui::Stroke::new(1.0, theme::ACCENT)
+                    } else {
+                        egui::Stroke::NONE
+                    });
+                if ui
+                    .add_sized([(width - 32.0).max(120.0), 36.0], button)
+                    .clicked()
+                {
+                    self.settings_category = category;
+                }
+            }
+        });
+    }
+
+    /// Baris kategori untuk jendela sempit.
+    fn settings_category_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for category in SettingsCategory::ALL {
+                let selected = self.settings_category == category;
+                let text = egui::RichText::new(category.label())
+                    .color(if selected { theme::ACCENT } else { theme::TEXT })
+                    .strong();
+                let button = egui::Button::new(text)
+                    .fill(if selected {
+                        egui::Color32::from_rgba_unmultiplied(127, 212, 255, 45)
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
+                    .stroke(if selected {
+                        egui::Stroke::new(1.0, theme::ACCENT)
+                    } else {
+                        egui::Stroke::NONE
+                    });
+                if ui.add_sized([118.0, 34.0], button).clicked() {
+                    self.settings_category = category;
+                }
+            }
+        });
+    }
+
+    /// Isi kategori terpilih, scroll sendiri selebar sisa jendela
+    /// (sidebar tetap terlihat saat isi di-scroll).
+    fn settings_content(&mut self, ui: &mut egui::Ui, content_width: f32) {
+        let height = ui.available_height().max(200.0);
+        egui::ScrollArea::vertical()
+            .id_salt("settings-content-scroll")
+            .auto_shrink([false, false])
+            .max_height(height)
+            .show(ui, |ui| {
+                ui.set_width(content_width);
+                ui.spacing_mut().item_spacing.y = 6.0;
+                match self.settings_category {
+                    SettingsCategory::General => self.general_section(ui, content_width),
+                    SettingsCategory::Adblock => self.adblock_section(ui, content_width),
+                    SettingsCategory::Permissions => {
+                        theme::glass_card().show(ui, |ui| {
+                            ui.set_width((content_width - 32.0).max(200.0));
+                            self.site_permissions_section(ui);
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        "Izin kamera, mikrofon, lokasi, dan notifikasi                                          ditanyakan per situs; tanpa jawaban dalam 60 detik                                          ditolak dan dicatat di log.",
+                                    )
+                                    .small()
+                                    .color(theme::TEXT_DIM),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    }
+                    SettingsCategory::Update => self.update_section(ui, content_width),
+                    SettingsCategory::Data => self.data_section(ui, content_width),
+                }
+                ui.add_space(16.0);
+            });
+    }
+
+    fn general_section(&mut self, ui: &mut egui::Ui, card_width: f32) {
+        theme::glass_card().show(ui, |ui| {
+            ui.set_width((card_width - 32.0).max(200.0));
+            ui.label(egui::RichText::new("Umum").strong());
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Mesin pencari")
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+            let mut changed = false;
+            ui.horizontal_wrapped(|ui| {
+                for engine in [
+                    SearchEngine::DuckDuckGo,
+                    SearchEngine::Google,
+                    SearchEngine::Bing,
+                ] {
+                    if ui
+                        .radio_value(&mut self.config.search_engine, engine, engine.label())
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .checkbox(
+                        &mut self.config.restore_session,
+                        "Pulihkan tab dari sesi sebelumnya saat dibuka",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                if ui
+                    .checkbox(&mut self.config.log_open, "Tampilkan panel log")
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            if changed {
+                self.save_config();
+                self.log_line("Pengaturan disimpan.".to_string());
+            }
+        });
+    }
+
+    fn data_section(&mut self, ui: &mut egui::Ui, card_width: f32) {
+        theme::glass_card().show(ui, |ui| {
+            ui.set_width((card_width - 32.0).max(200.0));
+            ui.label(egui::RichText::new("Data").strong());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("Folder data: {}", self.store.dir.display()))
+                        .color(theme::TEXT_DIM)
+                        .small(),
+                )
+                .wrap(),
+            );
+            let status = match &self.runtime {
+                RuntimeState::Ready => "Mesin web: siap",
+                RuntimeState::Missing(_) => "Mesin web: komponen belum ditemukan",
+                RuntimeState::Failed(_) => "Mesin web: gagal dimulai (lihat log)",
+                RuntimeState::Unknown => "Mesin web: memeriksa…",
+            };
+            ui.label(egui::RichText::new(status).color(theme::TEXT_DIM).small());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Izin kamera, mikrofon, lokasi, dan notifikasi ditanyakan \
+                         per situs; tanpa jawaban ditolak dan dicatat di log.",
+                    )
+                    .color(theme::TEXT_DIM)
+                    .small(),
+                )
+                .wrap(),
+            );
+        });
     }
 
     /// Panel kecil perisai: status adblock situs aktif + toggle
@@ -1834,6 +2048,7 @@ impl YukiSurfApp {
                             self.panel = Panel::None;
                         }
                         if ui.button("Pengaturan adblock").clicked() {
+                            self.settings_category = SettingsCategory::Adblock;
                             self.panel = Panel::Settings;
                         }
                     });
@@ -1852,9 +2067,9 @@ impl YukiSurfApp {
 
     /// Bagian Adblock di Pengaturan: toggle global, status daftar
     /// filter, tombol perbarui, log diblokir, atribusi lisensi.
-    fn adblock_section(&mut self, ui: &mut egui::Ui) {
+    fn adblock_section(&mut self, ui: &mut egui::Ui, card_width: f32) {
         theme::glass_card().show(ui, |ui| {
-            ui.set_width(520.0);
+            ui.set_width((card_width - 32.0).max(200.0));
             ui.label(egui::RichText::new("Adblock").strong());
             let mut enabled = self.config.adblock_enabled;
             if ui
@@ -1902,211 +2117,81 @@ impl YukiSurfApp {
                 ui.label(egui::RichText::new(error).small().color(theme::WARN));
             }
             ui.add_space(6.0);
-            // Status per daftar + sumber scriptlet:
-            // nama | keadaan | aturan/sumber daya | diperbarui.
-            egui::Grid::new("filter-status-grid")
-                .num_columns(5)
-                .spacing([10.0, 3.0])
-                .show(ui, |ui| {
-                    for def in LISTS.iter().chain(SCRIPTLET_SOURCES.iter()) {
-                        let status = self.filter_statuses.iter().find(|s| s.id == def.id).cloned();
-                        let is_list = LISTS.iter().any(|d| d.id == def.id);
-                        if is_list {
-                            let mut list_on =
-                                !self.config.disabled_lists.iter().any(|id| id == def.id);
-                            if ui
-                                .add_enabled(
-                                    !self.filter_busy,
-                                    egui::Checkbox::new(&mut list_on, ""),
-                                )
-                                .on_hover_text("Aktifkan daftar ini")
-                                .changed()
-                            {
-                                if list_on {
-                                    self.config.disabled_lists.retain(|id| id != def.id);
-                                    self.log_line(format!(
-                                        "Daftar filter {} dinyalakan.",
-                                        def.name
-                                    ));
-                                } else {
-                                    self.config.disabled_lists.push(def.id.to_string());
-                                    self.log_line(format!(
-                                        "Daftar filter {} dimatikan.",
-                                        def.name
-                                    ));
-                                }
-                                self.save_config();
-                                let ctx = ui.ctx().clone();
-                                self.start_filter_prepare(&ctx, false);
-                            }
-                        } else {
-                            ui.label("");
+            // Status per daftar + sumber scriptlet: tabel lebar
+            // kolom terkunci (toggle | nama | status | jumlah |
+            // tanggal) di kartu lebar, entri bertumpuk di sempit.
+            let inner_width = (card_width - 32.0).max(200.0);
+            let defs: Vec<&ListDef> = LISTS.iter().chain(SCRIPTLET_SOURCES.iter()).collect();
+            match filter_table_columns(inner_width) {
+                Some((name_w, status_w, count_w, date_w)) => {
+                    ui.horizontal(|ui| {
+                        ui.add_space(28.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(name_w, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.label(
+                                    egui::RichText::new("Nama")
+                                        .small()
+                                        .strong()
+                                        .color(theme::TEXT_DIM),
+                                );
+                            },
+                        );
+                        ui.add_space(10.0);
+                        for (title, width) in
+                            [("Status", status_w), ("Jumlah", count_w), ("Diperbarui", date_w)]
+                        {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(width, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(title)
+                                            .small()
+                                            .strong()
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                },
+                            );
+                            ui.add_space(10.0);
                         }
-                        ui.label(
-                            egui::RichText::new(if def.default_enabled {
-                                def.name.to_string()
-                            } else {
-                                format!("{} (bawaan mati)", def.name)
-                            })
-                            .small(),
-                        );
-                        let state_text = match status.as_ref().map(|s| &s.state) {
-                            Some(ListState::Active) => "aktif".to_string(),
-                            Some(ListState::Downloading) => "mengunduh…".to_string(),
-                            Some(ListState::Unknown) => "belum diunduh".to_string(),
-                            Some(ListState::Disabled) => "mati (pilihanmu)".to_string(),
-                            Some(ListState::Failed(reason)) => format!("gagal: {reason}"),
-                            Some(ListState::Stale(reason)) => {
-                                format!("salinan lama (unduh gagal: {reason})")
-                            }
-                            None => "belum diunduh".to_string(),
-                        };
-                        ui.label(
-                            egui::RichText::new(state_text)
-                                .small()
-                                .color(theme::TEXT_DIM),
-                        );
-                        let rules = status.as_ref().map(|s| s.rule_count).unwrap_or(0);
-                        let note = status.as_ref().map(|s| s.note.clone()).unwrap_or_default();
-                        ui.label(
-                            egui::RichText::new(if !note.is_empty() {
-                                note
-                            } else if rules > 0 {
-                                format!("{rules} aturan")
-                            } else {
-                                "—".to_string()
-                            })
-                            .small()
-                            .color(theme::TEXT_DIM),
-                        );
-                        let updated = status
-                            .as_ref()
-                            .and_then(|s| s.updated_at.clone())
-                            .map(|t| t.split(' ').next().unwrap_or("").to_string())
-                            .unwrap_or_else(|| "—".to_string());
-                        ui.label(egui::RichText::new(updated).small().color(theme::TEXT_DIM));
-                        ui.end_row();
+                    });
+                    ui.separator();
+                    for def in &defs {
+                        self.filter_table_row(ui, def, name_w, status_w, count_w, date_w);
+                        ui.add_space(3.0);
                     }
+                }
+                None => {
+                    for def in &defs {
+                        self.filter_entry(ui, def);
+                        ui.add_space(4.0);
+                    }
+                }
+            }
+            ui.add_space(6.0);
+            // Kontrol pembaruan + privasi dan aturan kustom
+            // berdampingan di kartu lebar supaya scroll pendek.
+            if inner_width >= 760.0 {
+                let column_width = (inner_width - 12.0) / 2.0;
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(column_width);
+                        self.adblock_controls_section(ui);
+                    });
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(column_width);
+                        self.user_rules_section(ui);
+                    });
                 });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let label = if self.filter_error.is_some() {
-                    "Coba lagi"
-                } else {
-                    "Perbarui daftar filter"
-                };
-                if ui
-                    .add_enabled(!self.filter_busy, egui::Button::new(label))
-                    .clicked()
-                {
-                    let ctx = ui.ctx().clone();
-                    self.start_filter_prepare(&ctx, true);
-                }
-                if self.filter_busy {
-                    ui.add(egui::Spinner::new().size(16.0));
-                }
-            });
-            let mut auto_filters = self.config.filter_auto_update;
-            if ui
-                .checkbox(
-                    &mut auto_filters,
-                    "Perbarui daftar filter + scriptlet otomatis (bila >24 jam)",
-                )
-                .changed()
-            {
-                self.config.filter_auto_update = auto_filters;
-                self.save_config();
-                self.log_line(format!(
-                    "Pembaruan otomatis daftar filter: {}.",
-                    if auto_filters { "menyala" } else { "mati" }
-                ));
-                self.last_filter_schedule_check = Instant::now() - Duration::from_secs(61);
+            } else {
+                self.adblock_controls_section(ui);
+                ui.add_space(6.0);
+                self.user_rules_section(ui);
             }
-            ui.label(
-                egui::RichText::new(if self.config.filter_last_update_label.is_empty() {
-                    "Pembaruan daftar terakhir: belum tercatat.".to_string()
-                } else {
-                    format!(
-                        "Pembaruan daftar terakhir: {}.",
-                        self.config.filter_last_update_label
-                    )
-                })
-                .small()
-                .color(theme::TEXT_DIM),
-            );
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("Privasi").strong());
-            let mut strict = self.config.tracking_prevention_strict;
-            if ui
-                .checkbox(&mut strict, "Tracking prevention ketat")
-                .changed()
-            {
-                self.config.tracking_prevention_strict = strict;
-                self.save_config();
-                match self
-                    .engine
-                    .as_ref()
-                    .map(|engine| engine.set_tracking_prevention(strict))
-                {
-                    Some(Ok(())) => self.log_line(format!(
-                        "Tracking prevention: {}.",
-                        if strict { "ketat" } else { "seimbang (bawaan)" }
-                    )),
-                    Some(Err(e)) => {
-                        self.log_line(format!("Tracking prevention gagal diterapkan: {e}"))
-                    }
-                    None => self.log_line(
-                        "Tracking prevention disimpan; berlaku saat mesin web siap.".to_string(),
-                    ),
-                }
-            }
-            let mut strip_params = self.config.strip_tracking_params;
-            if ui
-                .checkbox(
-                    &mut strip_params,
-                    "Buang parameter pelacak URL (utm_*, fbclid, gclid, ...)",
-                )
-                .changed()
-            {
-                self.config.strip_tracking_params = strip_params;
-                self.adblock.set_privacy(
-                    strip_params,
-                    self.config.block_third_party_cookies,
-                );
-                self.save_config();
-                self.log_line(format!(
-                    "Pembersihan parameter pelacak URL: {}.",
-                    if strip_params { "menyala" } else { "mati" }
-                ));
-            }
-            let mut block_cookies = self.config.block_third_party_cookies;
-            if ui
-                .checkbox(
-                    &mut block_cookies,
-                    "Jangan kirim cookie pihak ketiga (bisa merusak login embed)",
-                )
-                .changed()
-            {
-                self.config.block_third_party_cookies = block_cookies;
-                self.adblock
-                    .set_privacy(self.config.strip_tracking_params, block_cookies);
-                self.save_config();
-                self.log_line(format!(
-                    "Cookie pihak ketiga tidak dikirim: {}.",
-                    if block_cookies { "menyala" } else { "mati" }
-                ));
-            }
-            ui.label(
-                egui::RichText::new(
-                    "Situs yang adblock-nya dimatikan (whitelist perisai) juga bebas dari                          pembersihan parameter dan cookie di atas. Cookie pihak ketiga hanya                          tidak dikirim; mesin web tidak menyediakan pemblokiran penyimpanannya.",
-                )
-                .small()
-                .color(theme::TEXT_DIM),
-            );
-            ui.add_space(6.0);
-            self.user_rules_section(ui);
-            ui.add_space(6.0);
-            self.site_permissions_section(ui);
+
             ui.label(
                 egui::RichText::new(
                     "Daftar filter dan sumber daya scriptlet diunduh dari sumber                      resminya dan disimpan di folder data (filters\\). Tombol di                      atas memperbarui keduanya. Pembaruan otomatis terjadwal menyusul.",
@@ -2158,6 +2243,7 @@ impl YukiSurfApp {
                     .max_height(170.0)
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
                         if self.blocked_log.lines.is_empty() {
                             ui.label(
                                 egui::RichText::new("Belum ada request yang diblokir.")
@@ -2173,7 +2259,8 @@ impl YukiSurfApp {
                                         .small()
                                         .color(theme::TEXT_DIM),
                                 )
-                                .selectable(true),
+                                .selectable(true)
+                                .wrap(),
                             );
                         }
                     });
@@ -2220,14 +2307,251 @@ impl YukiSurfApp {
         });
     }
 
+    /// Tombol perbarui + auto-update + privasi (kolom kiri
+    /// sub-bagian Adblock di kartu lebar).
+    fn adblock_controls_section(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let label = if self.filter_error.is_some() {
+                "Coba lagi"
+            } else {
+                "Perbarui daftar filter"
+            };
+            if ui
+                .add_enabled(!self.filter_busy, egui::Button::new(label))
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.start_filter_prepare(&ctx, true);
+            }
+            if self.filter_busy {
+                ui.add(egui::Spinner::new().size(16.0));
+            }
+        });
+        let mut auto_filters = self.config.filter_auto_update;
+        if ui
+            .checkbox(
+                &mut auto_filters,
+                "Perbarui daftar filter + scriptlet otomatis (bila >24 jam)",
+            )
+            .changed()
+        {
+            self.config.filter_auto_update = auto_filters;
+            self.save_config();
+            self.log_line(format!(
+                "Pembaruan otomatis daftar filter: {}.",
+                if auto_filters { "menyala" } else { "mati" }
+            ));
+            self.last_filter_schedule_check = Instant::now() - Duration::from_secs(61);
+        }
+        ui.label(
+            egui::RichText::new(if self.config.filter_last_update_label.is_empty() {
+                "Pembaruan daftar terakhir: belum tercatat.".to_string()
+            } else {
+                format!(
+                    "Pembaruan daftar terakhir: {}.",
+                    self.config.filter_last_update_label
+                )
+            })
+            .small()
+            .color(theme::TEXT_DIM),
+        );
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Privasi").strong());
+        let mut strict = self.config.tracking_prevention_strict;
+        if ui
+            .checkbox(&mut strict, "Tracking prevention ketat")
+            .changed()
+        {
+            self.config.tracking_prevention_strict = strict;
+            self.save_config();
+            match self
+                .engine
+                .as_ref()
+                .map(|engine| engine.set_tracking_prevention(strict))
+            {
+                Some(Ok(())) => self.log_line(format!(
+                    "Tracking prevention: {}.",
+                    if strict { "ketat" } else { "seimbang (bawaan)" }
+                )),
+                Some(Err(e)) => self.log_line(format!("Tracking prevention gagal diterapkan: {e}")),
+                None => self.log_line(
+                    "Tracking prevention disimpan; berlaku saat mesin web siap.".to_string(),
+                ),
+            }
+        }
+        let mut strip_params = self.config.strip_tracking_params;
+        if ui
+            .checkbox(
+                &mut strip_params,
+                "Buang parameter pelacak URL (utm_*, fbclid, gclid, ...)",
+            )
+            .changed()
+        {
+            self.config.strip_tracking_params = strip_params;
+            self.adblock
+                .set_privacy(strip_params, self.config.block_third_party_cookies);
+            self.save_config();
+            self.log_line(format!(
+                "Pembersihan parameter pelacak URL: {}.",
+                if strip_params { "menyala" } else { "mati" }
+            ));
+        }
+        let mut block_cookies = self.config.block_third_party_cookies;
+        if ui
+            .checkbox(
+                &mut block_cookies,
+                "Jangan kirim cookie pihak ketiga (bisa merusak login embed)",
+            )
+            .changed()
+        {
+            self.config.block_third_party_cookies = block_cookies;
+            self.adblock
+                .set_privacy(self.config.strip_tracking_params, block_cookies);
+            self.save_config();
+            self.log_line(format!(
+                "Cookie pihak ketiga tidak dikirim: {}.",
+                if block_cookies { "menyala" } else { "mati" }
+            ));
+        }
+        ui.label(
+            egui::RichText::new(
+                "Situs yang adblock-nya dimatikan (whitelist perisai) juga bebas dari                          pembersihan parameter dan cookie di atas. Cookie pihak ketiga hanya                          tidak dikirim; mesin web tidak menyediakan pemblokiran penyimpanannya.",
+            )
+            .small()
+            .color(theme::TEXT_DIM),
+        );
+    }
+
+    /// Checkbox aktif/nonaktif satu daftar filter (persisten,
+    /// mesin dimuat ulang tanpa restart).
+    fn list_toggle(&mut self, ui: &mut egui::Ui, def: &ListDef) {
+        let mut list_on = !self.config.disabled_lists.iter().any(|id| id == def.id);
+        if ui
+            .add_enabled(!self.filter_busy, egui::Checkbox::new(&mut list_on, ""))
+            .on_hover_text("Aktifkan daftar ini")
+            .changed()
+        {
+            if list_on {
+                self.config.disabled_lists.retain(|id| id != def.id);
+                self.log_line(format!("Daftar filter {} dinyalakan.", def.name));
+            } else {
+                self.config.disabled_lists.push(def.id.to_string());
+                self.log_line(format!("Daftar filter {} dimatikan.", def.name));
+            }
+            self.save_config();
+            let ctx = ui.ctx().clone();
+            self.start_filter_prepare(&ctx, false);
+        }
+    }
+
+    /// Satu baris tabel daftar filter: toggle | nama | status |
+    /// jumlah | tanggal, lebar kolom terkunci sejajar.
+    fn filter_table_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        def: &ListDef,
+        name_w: f32,
+        status_w: f32,
+        count_w: f32,
+        date_w: f32,
+    ) {
+        let status = self
+            .filter_statuses
+            .iter()
+            .find(|s| s.id == def.id)
+            .cloned();
+        let (state_text, count_text, updated) = filter_status_texts(status.as_ref());
+        let is_list = LISTS.iter().any(|d| d.id == def.id);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(28.0, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    if is_list {
+                        self.list_toggle(ui, def);
+                    }
+                },
+            );
+            let name = if def.default_enabled {
+                def.name.to_string()
+            } else {
+                format!("{} (bawaan mati)", def.name)
+            };
+            for (text, width, dim) in [
+                (name, name_w, false),
+                (state_text, status_w, true),
+                (count_text, count_w, true),
+                (updated, date_w, true),
+            ] {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(width);
+                        let mut rich = egui::RichText::new(text).small();
+                        if dim {
+                            rich = rich.color(theme::TEXT_DIM);
+                        }
+                        ui.add(egui::Label::new(rich).wrap());
+                    },
+                );
+                ui.add_space(10.0);
+            }
+        });
+    }
+
+    /// Satu entri daftar filter/sumber scriptlet di grid Adblock:
+    /// baris nama (dengan toggle untuk daftar) + baris keterangan
+    /// keadaan · jumlah aturan/sumber daya · tanggal diperbarui.
+    fn filter_entry(&mut self, ui: &mut egui::Ui, def: &ListDef) {
+        let status = self
+            .filter_statuses
+            .iter()
+            .find(|s| s.id == def.id)
+            .cloned();
+        let is_list = LISTS.iter().any(|d| d.id == def.id);
+        ui.horizontal_top(|ui| {
+            if is_list {
+                self.list_toggle(ui, def);
+            } else {
+                ui.add_space(24.0);
+            }
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(if def.default_enabled {
+                        def.name.to_string()
+                    } else {
+                        format!("{} (bawaan mati)", def.name)
+                    })
+                    .small(),
+                )
+                .wrap(),
+            );
+        });
+        let (state_text, count_text, updated) = filter_status_texts(status.as_ref());
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("{state_text} · {count_text} · {updated}"))
+                        .small()
+                        .color(theme::TEXT_DIM),
+                )
+                .wrap(),
+            );
+        });
+    }
+
     /// Aturan kustom + aturan element picker (milestone 3.1):
     /// tambah dengan validasi, aktif/nonaktif, hapus; berlaku
     /// langsung dengan memuat ulang mesin tanpa restart.
     fn user_rules_section(&mut self, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new("Aturan kustom & element picker").strong());
         ui.horizontal(|ui| {
+            let input_width = (ui.available_width() - 132.0).clamp(180.0, 560.0);
             let response = ui.add_sized(
-                [360.0, 28.0],
+                [input_width, 28.0],
                 egui::TextEdit::singleline(&mut self.custom_rule_input)
                     .hint_text("mis. ||iklan.example.com^ atau detik.com##.banner"),
             );
@@ -2399,9 +2723,9 @@ impl YukiSurfApp {
     /// Bagian Pembaruan: dua klik — Periksa pembaruan, lalu Unduh
     /// dan pasang — lengkap catatan rilis dan log pembaruan live.
     /// Nomor versi hanya tampil di bagian ini.
-    fn update_section(&mut self, ui: &mut egui::Ui) {
+    fn update_section(&mut self, ui: &mut egui::Ui, card_width: f32) {
         theme::glass_card().show(ui, |ui| {
-            ui.set_width(520.0);
+            ui.set_width((card_width - 32.0).max(200.0));
             ui.label(egui::RichText::new("Pembaruan").strong());
             ui.label(
                 egui::RichText::new(format!("Versi saat ini: {}", updater::CURRENT_VERSION))
@@ -2464,7 +2788,7 @@ impl YukiSurfApp {
                 };
                 ui.add(
                     egui::ProgressBar::new(fraction)
-                        .desired_width(500.0)
+                        .desired_width((card_width - 32.0).max(200.0))
                         .text(text),
                 );
             }
@@ -2536,6 +2860,7 @@ impl YukiSurfApp {
                 .max_height(170.0)
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
                     if self.update_log.is_empty() {
                         ui.label(
                             egui::RichText::new("Belum ada catatan pembaruan.")
@@ -2551,7 +2876,8 @@ impl YukiSurfApp {
                                     .small()
                                     .color(theme::TEXT_DIM),
                             )
-                            .selectable(true),
+                            .selectable(true)
+                            .wrap(),
                         );
                     }
                 });
@@ -2636,6 +2962,7 @@ impl YukiSurfApp {
             .id_salt("log-scroll")
             .stick_to_bottom(true)
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
                 for line in &self.log {
                     ui.add(
                         egui::Label::new(
@@ -3128,5 +3455,49 @@ fn select_all_address(ctx: &egui::Context, id: egui::Id, text: &str) {
             .cursor
             .set_char_range(Some(egui::text::CCursorRange::select_all_str(text)));
         egui::TextEdit::store_state(ctx, id, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{filter_table_columns, settings_layout, SettingsCategory};
+
+    #[test]
+    fn settings_sidebar_wide_window_content_uses_full_width() {
+        // Fullscreen pengguna ±1300: sidebar + celah + isi +
+        // padding = lebar jendela, tidak ada separuh kosong.
+        let (sidebar, content, compact) = settings_layout(1300.0);
+        assert!(!compact);
+        assert!((sidebar + 12.0 + content + 32.0 - 1300.0).abs() < 0.5);
+        assert!(content > 1000.0);
+    }
+
+    #[test]
+    fn settings_sidebar_narrow_window_compact_top_bar() {
+        let (sidebar, content, compact) = settings_layout(800.0);
+        assert!(compact && sidebar == 0.0);
+        assert!((content + 32.0 - 800.0).abs() < 0.5);
+        let (_, content, compact) = settings_layout(320.0);
+        assert!(compact && content >= 280.0);
+    }
+
+    #[test]
+    fn filter_table_columns_locked_and_name_gets_remainder() {
+        let (name, status, count, date) = filter_table_columns(1028.0).unwrap();
+        // toggle 28 + nama + status + jumlah + tanggal + 4 celah 10
+        assert!((28.0 + name + status + count + date + 40.0 - 1028.0).abs() < 0.5);
+        assert!(name > 400.0, "nama AdGuard panjang tidak kepotong");
+        assert!(filter_table_columns(620.0).is_some());
+        assert!(filter_table_columns(520.0).is_none());
+        assert!(filter_table_columns(300.0).is_none());
+    }
+
+    #[test]
+    fn settings_categories_cover_all_sections() {
+        let labels: Vec<&str> = SettingsCategory::ALL.iter().map(|c| c.label()).collect();
+        assert_eq!(
+            labels,
+            ["Umum", "Adblock", "Izin situs", "Pembaruan", "Data"]
+        );
     }
 }

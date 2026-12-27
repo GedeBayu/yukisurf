@@ -175,7 +175,20 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   cadangan JS window.find hanya teks dokumen utama.
   **Zoom**: ZoomFactor controller, ZoomFactorChanged
   menangkap Ctrl+roda mouse; jaga cek berubah agar tidak
-  loop umpan balik.
+  loop umpan balik. **Layout panel 5.1**: screenshot
+  pemilik milestone 5 membuktikan panel harian kacau
+  (kartu 820 tengah, isi menggantung tengah vertikal,
+  cari "...", teks terpotong) karena dibangun dalam
+  `ui.horizontal` tanpa `ui.vertical` di dalam kartu —
+  isi mewarisi baris horizontal sejajar tengah. Sekarang
+  drawer kanan `daily_panel_layout` (520, maks 92%
+  sempit, tinggi penuh, napas kanan 16), header atas,
+  cari lebar penuh, daftar dua baris scroll internal;
+  jangan kembalikan kerangka lama. Paragraf Tab privat
+  baris pendek rata tengah (Label wrap satu paragraf di
+  vertical_centered jadi justified bercelah). Panel
+  perisai/izin/picker/saran/find/toolbar sempit memakai
+  pola vertikal + lebar dibatasi jendela yang sama.
 - `src/theme.rs` — palet Yukino Glass + snowflake gambar manual.
 - `tools/make_icon.py` — ikon programatis (navy, Y ice-blue,
   snowflake) ke `assets/yukisurf.png` + `.ico` multi-ukuran;

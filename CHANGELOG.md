@@ -1,5 +1,46 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.5.1 — Layout panel diperbaiki
+
+Dari 4 screenshot pemilik milestone 5 ("layout nya masih
+kacau"): panel Bookmark/Riwayat/Unduhan berupa kartu raksasa
+mulai x±550 dengan kiri kosong, isi menggantung di tengah
+vertikal, kolom Cari menyusut jadi "...", dan teks keadaan
+kosong terpotong tepi kanan. Akar masalah: panel dibangun
+di dalam layout horizontal tanpa kolom vertikal di dalam
+kartu, sehingga isi mewarisi baris horizontal sejajar
+tengah. Perilaku fitur tidak berubah.
+
+- Panel harian jadi **drawer kanan**: lebar 520 (maks 92%
+  lebar jendela sempit), tinggi penuh di bawah toolbar,
+  menempel tepi kanan dengan napas 16. Isi vertikal dari
+  atas: header judul kiri + Tutup kanan satu baris, kolom
+  cari lebar penuh (placeholder terbaca), aksi (Hapus
+  semua) satu baris rapi, daftar scroll internal mengisi
+  sisa tinggi.
+- Item daftar dua baris lebar penuh: judul (font normal,
+  terpotong rapi) + Edit/Hapus sejajar kanan, lalu URL
+  (+ waktu/hitungan riwayat) baris kedua. Keadaan kosong
+  pesan ringkas wrap normal di bawah header, tidak
+  terpotong. Unduhan: nama/detail/sumber terpotong rapi,
+  tombol aksi membungkus di panel sempit.
+- Halaman Tab privat: paragraf justified bercelah diganti
+  baris pendek rata tengah lebar maks 560. Quick link tab
+  baru membungkus di jendela sempit; kolom cari tab baru
+  tidak keluar jendela.
+- Pola sama diperbaiki di panel perisai, kartu izin situs,
+  kartu element picker (lebar maks persentase jendela, isi
+  vertikal, tombol membungkus), saran alamat (lebar dibatasi
+  jendela, URL terpotong rapi), dan bar find (lebar
+  menyesuaikan jendela sempit).
+- Toolbar jendela sempit (<1150): label kanan dipadatkan
+  (Privat/Auto/Atur) dan mini player menyempit supaya tab
+  + tombol tidak tumpuk/potong.
+- Layout Pengaturan 3.1.4 yang disetujui pemilik tidak
+  diubah. Tes aritmetika drawer ditambah (1920/1280/800/
+  480/320). Tes isolasi privat, jeda unduhan, find, zoom,
+  dan saran alamat di laptop pemilik masih pending.
+
 ## v0.1.0-milestone.5 — Fitur harian + profil privat
 
 Atas permintaan pemilik, profil privat masuk milestone 5

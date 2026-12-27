@@ -326,6 +326,20 @@ ulang 10 lagu masih pending.
       biasa + bersih setelah tab privat terakhir ditutup,
       jeda/lanjut unduhan, find, zoom per host, saran alamat
 
+### Milestone 5.1 — Layout panel (selesai dibangun)
+
+Screenshot pemilik milestone 5: panel harian kartu raksasa
+isi menggantung tengah, cari menyusut, teks terpotong;
+paragraf Tab privat justified bercelah.
+
+- [x] Drawer kanan 520 (maks 92% sempit) tinggi penuh,
+      header atas, cari lebar penuh, daftar dua baris
+      scroll internal, kosong wrap tidak terpotong
+- [x] Tab privat baris pendek rata tengah; perisai/izin/
+      picker/saran/find/toolbar sempit pola sama diperbaiki
+- [ ] Konfirmasi laptop pemilik: tiga panel + tab privat
+      fullscreen dan jendela sempit vs screenshot lama
+
 ## Tertunda / belum dijadwalkan
 
 - Workspace/profil berganda, split view, reader mode, penerjemah

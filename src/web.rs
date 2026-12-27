@@ -21,6 +21,10 @@ pub enum Shortcut {
     NextTab,
     PrevTab,
     TabIndex(usize),
+    /// Ctrl+Shift+H: kunci toolbar tampil / kembali otomatis
+    /// (milestone 4.1). Harus bekerja juga saat toolbar sembunyi
+    /// dan fokus di halaman.
+    ToggleToolbarLock,
 }
 
 #[derive(Debug)]
@@ -1298,9 +1302,11 @@ mod imp {
             const VK_W: u32 = 0x57;
             const VK_L: u32 = 0x4C;
             const VK_R: u32 = 0x52;
+            const VK_H: u32 = 0x48;
             const VK_F5: u32 = 0x74;
             const VK_TAB: u32 = 0x09;
             match (ctrl, shift, vk) {
+                (true, true, VK_H) => Some(Shortcut::ToggleToolbarLock),
                 (true, _, VK_T) => Some(Shortcut::NewTab),
                 (true, _, VK_W) => Some(Shortcut::CloseTab),
                 (true, _, VK_L) => Some(Shortcut::FocusAddress),

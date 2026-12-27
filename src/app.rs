@@ -20,6 +20,9 @@ use crate::freeze::{
 };
 use crate::store::{Config, CustomRule, Session, SessionTab, SitePermission, Store};
 use crate::theme;
+use crate::toolbar::{
+    classify_zone, cursor_client_points, ToolbarAutoHide, ToolbarInput, SHORTCUT_GRACE_MS,
+};
 use crate::updater::{self, Release, UpdateEvent};
 use crate::web::{Engine, EventTx, Shortcut, TabView, WebEvent};
 
@@ -302,6 +305,10 @@ pub struct YukiSurfApp {
     trigger_error: Option<String>,
     priority_applied: bool,
     auto_update_pending: bool,
+    // Toolbar sembunyi otomatis (milestone 4.1).
+    toolbar: ToolbarAutoHide,
+    toolbar_height: f32,
+    toolbar_epoch: Instant,
 }
 
 /// Permintaan izin situs yang menunggu jawaban pengguna.
@@ -399,6 +406,9 @@ impl YukiSurfApp {
             trigger_error: None,
             priority_applied: false,
             auto_update_pending: false,
+            toolbar: ToolbarAutoHide::default(),
+            toolbar_height: 78.0,
+            toolbar_epoch: Instant::now(),
         };
         for note in notes.into_iter().chain(config_notes).chain(session_notes) {
             app.log_line(note);
@@ -1256,6 +1266,11 @@ impl YukiSurfApp {
     }
 
     fn new_tab(&mut self, url: Option<String>) {
+        // Tab website baru (mis. jendela baru dari halaman):
+        // toolbar muncul sebentar supaya konteks tab terlihat.
+        if url.as_deref().map(|u| !u.is_empty()).unwrap_or(false) {
+            self.reveal_toolbar();
+        }
         let id = self.alloc_id();
         let url = url.unwrap_or_default();
         let is_empty = url.is_empty();
@@ -1351,17 +1366,47 @@ impl YukiSurfApp {
         }
     }
 
+    /// Waktu monoton milidetik untuk logika toolbar otomatis.
+    fn toolbar_now_ms(&self) -> u64 {
+        self.toolbar_epoch.elapsed().as_millis() as u64
+    }
+
+    /// Munculkan toolbar dengan tenggang shortcut (tidak dicatat
+    /// ke log: hover/shortcut rutin bukan kejadian diagnostik).
+    fn reveal_toolbar(&mut self) {
+        let now = self.toolbar_now_ms();
+        self.toolbar.reveal(now, SHORTCUT_GRACE_MS);
+    }
+
+    /// Ctrl+Shift+H / checkbox Pengaturan: kunci tampil <->
+    /// otomatis. Dicatat di log supaya keadaan mudah didiagnosis.
+    fn toggle_toolbar_lock(&mut self) {
+        let now = self.toolbar_now_ms();
+        let locked = self.toolbar.toggle_lock(now);
+        self.log_line(if locked {
+            "Toolbar dikunci tampil (Ctrl+Shift+H untuk kembali otomatis).".to_string()
+        } else {
+            "Toolbar kembali sembunyi otomatis (hover tepi atas untuk memunculkan).".to_string()
+        });
+    }
+
     fn handle_shortcut(&mut self, shortcut: Shortcut) {
         match shortcut {
-            Shortcut::NewTab => self.new_tab(None),
+            Shortcut::NewTab => {
+                self.reveal_toolbar();
+                self.new_tab(None);
+            }
             Shortcut::CloseTab => {
+                self.reveal_toolbar();
                 let index = self.active;
                 self.close_tab(index);
             }
             Shortcut::FocusAddress => {
+                self.reveal_toolbar();
                 self.panel = Panel::None;
                 self.focus_address = true;
             }
+            Shortcut::ToggleToolbarLock => self.toggle_toolbar_lock(),
             Shortcut::Reload => {
                 if let Some(tab) = self.active_tab() {
                     if let Some(view) = tab.view.as_ref() {
@@ -1371,18 +1416,21 @@ impl YukiSurfApp {
             }
             Shortcut::NextTab => {
                 if !self.tabs.is_empty() {
+                    self.reveal_toolbar();
                     let next = (self.active + 1) % self.tabs.len();
                     self.activate(next, true);
                 }
             }
             Shortcut::PrevTab => {
                 if !self.tabs.is_empty() {
+                    self.reveal_toolbar();
                     let prev = (self.active + self.tabs.len() - 1) % self.tabs.len();
                     self.activate(prev, true);
                 }
             }
             Shortcut::TabIndex(i) => {
                 if i < self.tabs.len() {
+                    self.reveal_toolbar();
                     self.activate(i, true);
                 }
             }
@@ -1790,7 +1838,9 @@ impl YukiSurfApp {
         let shortcut = ctx.input(|i| {
             let ctrl = i.modifiers.ctrl;
             let shift = i.modifiers.shift;
-            if ctrl && i.key_pressed(egui::Key::T) {
+            if ctrl && shift && i.key_pressed(egui::Key::H) {
+                Some(Shortcut::ToggleToolbarLock)
+            } else if ctrl && i.key_pressed(egui::Key::T) {
                 Some(Shortcut::NewTab)
             } else if ctrl && i.key_pressed(egui::Key::W) {
                 Some(Shortcut::CloseTab)
@@ -1843,7 +1893,7 @@ impl YukiSurfApp {
                     .tabs
                     .iter()
                     .any(|t| Some(t.id) == self.media_tab_id && t.media.is_some());
-            let reserved = if mini_visible { 560.0 } else { 190.0 };
+            let reserved = if mini_visible { 678.0 } else { 308.0 };
             let tab_area = (ui.available_width() - reserved).max(160.0);
             let count = self.tabs.len().max(1) as f32;
             let tab_width = (tab_area / count).clamp(110.0, 210.0);
@@ -2001,6 +2051,31 @@ impl YukiSurfApp {
                     self.config.log_open = !self.config.log_open;
                     self.save_config();
                 }
+                // Toggle cepat toolbar sembunyi otomatis (4.1):
+                // menyala = toolbar hilang saat browsing, hover
+                // tepi atas memunculkan; Ctrl+Shift+H mengunci
+                // tampil tanpa mematikan toggle ini.
+                let auto_hide = ui.selectable_label(
+                    self.config.toolbar_auto_hide,
+                    if self.toolbar.locked() {
+                        "Toolbar terkunci"
+                    } else {
+                        "Auto-sembunyi"
+                    },
+                );
+                if auto_hide.clicked() {
+                    self.config.toolbar_auto_hide = !self.config.toolbar_auto_hide;
+                    self.save_config();
+                    self.log_line(if self.config.toolbar_auto_hide {
+                        "Toolbar sembunyi otomatis dinyalakan (hover tepi atas untuk memunculkan, Ctrl+Shift+H mengunci tampil)."
+                            .to_string()
+                    } else {
+                        "Toolbar sembunyi otomatis dimatikan; toolbar selalu tampil.".to_string()
+                    });
+                }
+                auto_hide.on_hover_text(
+                    "Sembunyikan toolbar otomatis saat browsing; hover tepi atas jendela untuk memunculkan. Ctrl+Shift+H: kunci tampil/otomatis.",
+                );
                 // Mini player (milestone 4): judul lagu/tab musik
                 // + prev/play-pause/next. Muncul hanya saat ada
                 // tab musik; klik judul melompat ke tabnya.
@@ -3301,6 +3376,44 @@ impl YukiSurfApp {
         {
             changed = true;
         }
+        // Toolbar sembunyi otomatis (4.1): bawaan menyala atas
+        // permintaan pemilik; kunci tampil hanya sesi ini.
+        if ui
+            .checkbox(
+                &mut self.config.toolbar_auto_hide,
+                "Sembunyikan toolbar otomatis saat browsing",
+            )
+            .changed()
+        {
+            self.save_config();
+            self.log_line(if self.config.toolbar_auto_hide {
+                "Toolbar sembunyi otomatis dinyalakan (hover tepi atas untuk memunculkan, Ctrl+Shift+H mengunci tampil)."
+                    .to_string()
+            } else {
+                "Toolbar sembunyi otomatis dimatikan; toolbar selalu tampil.".to_string()
+            });
+        }
+        let mut toolbar_locked = self.toolbar.locked();
+        if ui
+            .checkbox(
+                &mut toolbar_locked,
+                "Kunci toolbar tetap tampil (Ctrl+Shift+H)",
+            )
+            .changed()
+            && toolbar_locked != self.toolbar.locked()
+        {
+            self.toggle_toolbar_lock();
+        }
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "Saat toolbar sembunyi, website memakai seluruh jendela. Sentuh tepi atas jendela, tekan Ctrl+L, atau pindah tab untuk memunculkannya; halaman tab baru dan Pengaturan selalu menampilkan toolbar.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            )
+            .wrap(),
+        );
         ui.add_space(6.0);
         ui.add(
             egui::Label::new(
@@ -3326,6 +3439,7 @@ impl YukiSurfApp {
             ("Ctrl+R / F5", "muat ulang halaman"),
             ("Ctrl+Tab", "tab berikutnya"),
             ("Ctrl+1\u{2026}9", "lompat ke tab"),
+            ("Ctrl+Shift+H", "kunci toolbar tampil/otomatis"),
         ];
         let cell = |ui: &mut egui::Ui, cell_width: f32, keys: &str, action: &str| {
             ui.allocate_ui_with_layout(
@@ -4753,13 +4867,78 @@ impl eframe::App for YukiSurfApp {
             self.window_title = title;
         }
 
-        egui::Panel::top("toolbar")
-            .frame(theme::glass_bar())
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                self.tab_strip(ui);
-                self.nav_bar(ui);
-            });
+        // Toolbar sembunyi otomatis (4.1): saat tab website aktif
+        // dan tidak ada panel/edit yang memaksa tampil, toolbar
+        // hilang dan website memakai seluruh jendela. Mouse di
+        // atas WebView2 tidak sampai ke egui, jadi posisi kursor
+        // dibaca dari Windows (read-only); polling repaint singkat
+        // di bawah menjaga deteksi hover tepi atas. Muncul/hilang
+        // instan: menganimasikan panel egui berarti me-resize
+        // bounds HWND anak WebView2 tiap frame (halaman reflow/
+        // berkedip) — instan bersih lebih aman.
+        let toolbar_visible = {
+            let active_is_website = self
+                .tabs
+                .get(self.active)
+                .map(|t| !t.is_new_tab())
+                .unwrap_or(false);
+            let eligible = active_is_website && matches!(self.runtime, RuntimeState::Ready);
+            let address_editing = self.focus_address
+                || ctx.memory(|m| {
+                    m.has_focus(self.address_id) || m.has_focus(self.new_tab_address_id)
+                });
+            let force_visible = self.panel != Panel::None
+                || self.config.log_open
+                || !self.permission_queue.is_empty()
+                || self.picker_pending.is_some()
+                || address_editing
+                || ctx.any_popup_open();
+            // Gerbang hover = jendela YukiSurf yang di depan,
+            // bukan fokus egui: klik halaman memberi fokus ke
+            // HWND anak WebView2 dan fokus egui bisa terbaca
+            // lepas padahal jendela tetap di depan. Di Windows
+            // foreground_info memeriksa pid jendela depan
+            // (top-level = shell sendiri).
+            #[cfg(windows)]
+            let focused = foreground_info().is_self;
+            #[cfg(not(windows))]
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+            let mouse = if focused {
+                self.hwnd
+                    .and_then(|hwnd| cursor_client_points(hwnd, ctx.pixels_per_point()))
+                    .or_else(|| ctx.input(|i| i.pointer.hover_pos().map(|p| (p.x, p.y))))
+            } else {
+                None
+            };
+            let window = ctx.content_rect();
+            let zone = classify_zone(
+                mouse,
+                window.width(),
+                window.height(),
+                self.toolbar.visible(),
+                self.toolbar_height,
+            );
+            let now = self.toolbar_now_ms();
+            self.toolbar.update(
+                ToolbarInput {
+                    enabled: self.config.toolbar_auto_hide,
+                    eligible,
+                    force_visible,
+                    zone,
+                },
+                now,
+            )
+        };
+        if toolbar_visible {
+            let panel = egui::Panel::top("toolbar")
+                .frame(theme::glass_bar())
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    self.tab_strip(ui);
+                    self.nav_bar(ui);
+                });
+            self.toolbar_height = panel.response.rect.height();
+        }
 
         if self.config.log_open {
             egui::Panel::bottom("log-panel")
@@ -4843,6 +5022,32 @@ impl eframe::App for YukiSurfApp {
             || !self.permission_queue.is_empty()
         {
             ctx.request_repaint_after(Duration::from_millis(120));
+        }
+        // Polling hover toolbar otomatis: mouse di atas WebView2
+        // tidak membangunkan egui, jadi selama fitur menyala,
+        // tidak terkunci, tab website aktif, dan jendela fokus,
+        // bangun berkala singkat untuk membaca posisi kursor
+        // (hover tepi atas + jeda sembunyi). Di luar keadaan itu
+        // tidak ada polling ekstra.
+        if self.config.toolbar_auto_hide
+            && !self.toolbar.locked()
+            && self.panel == Panel::None
+            && self
+                .tabs
+                .get(self.active)
+                .map(|t| !t.is_new_tab())
+                .unwrap_or(false)
+        {
+            // Sama seperti gerbang hover di atas: polling hanya
+            // saat jendela di depan; tick 1 detik di bawah
+            // menghidupkan lagi polling setelah alt-tab kembali.
+            #[cfg(windows)]
+            let foreground = foreground_info().is_self;
+            #[cfg(not(windows))]
+            let foreground = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+            if foreground {
+                ctx.request_repaint_after(Duration::from_millis(75));
+            }
         }
         // Tick Mode Beku 1 detik tetap jalan saat jendela di
         // belakang game (deteksi pemicu, audio, tab tidur).

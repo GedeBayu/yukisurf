@@ -64,6 +64,13 @@ pub struct Config {
     /// Tab tidur: menit tab latar tidak disentuh sebelum
     /// dibekukan; 0 = tab tidur mati.
     pub tab_sleep_minutes: u64,
+    /// Toolbar atas sembunyi otomatis saat browsing, muncul
+    /// saat hover tepi atas (milestone 4.1, permintaan pemilik:
+    /// tampilan lebih bersih di website). Bawaan menyala,
+    /// termasuk config lama tanpa field ini; mudah dimatikan
+    /// di Pengaturan > Umum / tombol toolbar, Ctrl+Shift+H
+    /// mengunci tampil.
+    pub toolbar_auto_hide: bool,
 }
 
 /// Satu aturan kustom pengguna dengan keadaan aktif/nonaktif.
@@ -122,6 +129,7 @@ impl Default for Config {
                 .collect(),
             freeze_grace_secs: 60,
             tab_sleep_minutes: 15,
+            toolbar_auto_hide: true,
         }
     }
 }
@@ -413,6 +421,9 @@ mod tests {
             .any(|t| t == "VALORANT-Win64-Shipping.exe"));
         assert_eq!(loaded.freeze_grace_secs, 60);
         assert_eq!(loaded.tab_sleep_minutes, 15);
+        // Config sebelum milestone 4.1: toolbar sembunyi
+        // otomatis menyala sesuai permintaan pemilik.
+        assert!(loaded.toolbar_auto_hide);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -427,6 +438,7 @@ mod tests {
             freeze_triggers: Vec::new(),
             freeze_grace_secs: 0,
             tab_sleep_minutes: 0,
+            toolbar_auto_hide: false,
             ..Config::default()
         };
         save_json(&path, &config).unwrap();
@@ -436,6 +448,8 @@ mod tests {
         assert!(loaded.freeze_triggers.is_empty());
         assert_eq!(loaded.freeze_grace_secs, 0);
         assert_eq!(loaded.tab_sleep_minutes, 0);
+        // Pilihan mematikan toolbar otomatis dihormati.
+        assert!(!loaded.toolbar_auto_hide);
         let _ = fs::remove_dir_all(&dir);
     }
 

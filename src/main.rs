@@ -9,6 +9,7 @@ mod freeze;
 mod scriptlets;
 mod store;
 mod theme;
+mod toolbar;
 mod updater;
 mod web;
 

@@ -110,6 +110,22 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   aktif. Non-Windows stub jujur. JANGAN sentuh proses
   pemicu/game; jangan tampilkan controller tab beku di
   sync_views (SetIsVisible(true) membangunkan TrySuspend).
+- `src/toolbar.rs` — toolbar sembunyi otomatis milestone
+  4.1. Logika murni teruji Linux (`ToolbarAutoHide`:
+  hover tepi atas 6px + jeda 120ms, sembunyi 1,2 detik
+  setelah mouse pergi + tenggang shortcut 1,6 detik,
+  hysteresis, kunci Ctrl+Shift+H sesi saja, klasifikasi zona
+  termasuk title bar untuk drag). Lapisan Windows hanya
+  membaca posisi kursor relatif area klien
+  (GetCursorPos+ClientToScreen read-only) karena mouse di
+  atas HWND anak WebView2 tidak sampai ke egui. Muncul/
+  hilang INSTAN tanpa animasi: panel egui vs airspace
+  WebView2, animasi = resize bounds tiap frame = reflow/
+  berkedip. Gerbang hover = jendela depan proses sendiri
+  (`foreground_info().is_self`), BUKAN fokus egui (klik
+  halaman memberi fokus ke HWND anak). Polling repaint 75ms
+  hanya saat fitur menyala, tidak terkunci, tab website,
+  jendela di depan.
 - `src/clipboard.rs` — clipboard native Windows (salin/baca
   `CF_UNICODETEXT`, pola FerraTune) + logika tempel murni
   (sanitasi baris baru, ganti seleksi, kursor di akhir tempelan)
@@ -140,7 +156,8 @@ Detail WebView2 yang penting:
   bantuan + tombol unduh resmi Microsoft, **jangan instal otomatis**.
   Versi runtime dicatat di log.
 - Shortcut saat fokus di halaman lewat `AcceleratorKeyPressed`
-  (Ctrl+T/W/L/R, F5, Ctrl+Tab/Shift+Tab, Ctrl+1..9); saat fokus di
+  (Ctrl+T/W/L/R, F5, Ctrl+Tab/Shift+Tab, Ctrl+1..9,
+  Ctrl+Shift+H kunci toolbar sejak 4.1); saat fokus di
   shell ditangani egui. Keduanya harus tetap jalan — tes di dalam
   dan di luar halaman.
 - Izin situs (kamera/mikrofon/lokasi/notifikasi/dll.) sejak
@@ -374,6 +391,41 @@ zoom/profil privat) geser milestone 5, tercatat di ROADMAP.
   serde: Mode Beku menyala, 3 preset, tenggang 60, tidur
   15); daftar pemicu kosong pilihan pengguna dihormati.
 
+## Toolbar sembunyi otomatis (milestone 4.1)
+
+Diminta pemilik 2026-12-27 ("bisakah bagian ini di hide?
+Agar lebih bersih tampilannya saat sedang di website"),
+pilihan: toolbar atas sembunyi otomatis, hover muncul.
+Milestone 4 sudah terbit sebelum 4.1 dibangun; tes Mode
+Beku terukur + ukur ulang 10 lagu masih pending.
+
+- Toggle config `toolbar_auto_hide` **bawaan menyala**,
+  termasuk config lama tanpa field ini (permintaan
+  pemilik); pilihan mati persisten dihormati. Kontrol di
+  Pengaturan > Umum (checkbox + kunci tampil + penjelasan)
+  dan tombol cepat Auto-sembunyi di tab strip; toggle/kunci
+  dicatat di log, hover rutin tidak.
+- Sembunyi hanya saat tab website aktif + runtime siap.
+  Halaman tab baru, Pengaturan, panel Log/perisai/izin/
+  picker, address bar diedit/difokus, dan menu konteks
+  terbuka memaksa toolbar tampil. Muncul juga lewat Ctrl+L,
+  Ctrl+T, pindah tab (Ctrl+Tab/Ctrl+1..9), tab website baru
+  dari halaman, dengan tenggang 1,6 detik.
+- Ctrl+Shift+H kunci tampil/otomatis: dari halaman lewat
+  `Shortcut::ToggleToolbarLock` (AcceleratorKeyPressed di
+  web.rs, VK_H ctrl+shift), dari shell lewat egui_shortcuts.
+  Kunci hanya sesi ini (tidak persisten) supaya penyelamat
+  selalu kembali otomatis setelah restart. Tercantum di
+  daftar shortcut Umum.
+- Bounds WebView2 mengikuti tampil/sembunyi lewat
+  CentralPanel + sync_views yang sama; tab beku tidak
+  ditampilkan controller-nya sehingga perubahan bounds
+  tidak membangunkannya. Mini player ikut sembunyi bersama
+  toolbar dan berfungsi saat muncul; tombol media Mode
+  Beku tidak bergantung toolbar.
+- Jangan kembalikan gerbang hover ke fokus egui dan jangan
+  animasikan tinggi panel toolbar (lihat src/toolbar.rs).
+
 ## Build & rilis
 
 Lihat [docs/RELEASING.md](docs/RELEASING.md). Ringkasnya: fmt +
@@ -393,7 +445,9 @@ CSS/scriptlet document-created, timing sebelum player YouTube,
 SPA), dan Mode Beku asli (TrySuspend/Resume, deteksi audio,
 prioritas/EcoQoS pohon WebView2, RegisterHotKey media saat
 game fullscreen, mini player di YouTube/YouTube Music/Spotify
-sungguhan) **tidak bisa dites dari Linux** — hanya
+sungguhan), dan hover toolbar otomatis asli (posisi kursor
+di atas WebView2, gerbang jendela depan, Ctrl+Shift+H dari
+halaman, drag title bar) **tidak bisa dites dari Linux** — hanya
 terkompilasi; logika murninya teruji unit. Mesin
 adblock dan perakitan scriptlet teruji di Linux dengan daftar serta
 sumber daya sungguhan; hasil anti-iklan YouTube tetap hanya terbukti

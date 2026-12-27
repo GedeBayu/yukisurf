@@ -237,6 +237,41 @@ milestone ini (bukan 4.1). Fitur harian geser ke milestone 5.
       Spotify lawan Brave 2/10) — masih pending dari 3.1,
       penutup modul adblock.
 
+## Milestone 4.1 — Toolbar sembunyi otomatis (selesai dibangun)
+
+Diminta pemilik 2026-12-27: tampilan lebih bersih saat di
+website, pilihan "toolbar atas sembunyi otomatis, hover
+muncul". Milestone 4 sudah terbit sebelum ini.
+
+- [x] Toggle persisten Pengaturan > Umum + tombol cepat
+      Auto-sembunyi di toolbar; bawaan menyala termasuk
+      config lama tanpa field `toolbar_auto_hide` (permintaan
+      pemilik), pilihan mati dihormati.
+- [x] Tab website aktif: tab strip + nav/address bar + mini
+      player + Log/Pengaturan/Mode Beku sembunyi, website
+      memakai seluruh jendela di bawah title bar. Muncul/
+      hilang instan (tanpa animasi geser: panel egui vs HWND
+      anak WebView2, animasi = resize bounds tiap frame =
+      halaman reflow/berkedip).
+- [x] Muncul lagi: hover zona tepi atas 6px dengan jeda
+      120ms (posisi kursor dibaca Windows read-only karena
+      mouse di atas WebView2 tidak sampai ke egui; gerbang
+      jendela depan proses sendiri), Ctrl+L, Ctrl+T, pindah
+      tab (Ctrl+Tab/Ctrl+1..9), panel Pengaturan/Log/
+      perisai/izin/picker terbuka, address bar diedit, menu
+      konteks terbuka. Sembunyi lagi 1,2 detik setelah mouse
+      pergi + tenggang shortcut habis; hysteresis anti-kedip.
+- [x] Ctrl+Shift+H kunci tampil/otomatis (sesi ini saja,
+      bekerja dari halaman saat toolbar sembunyi lewat
+      AcceleratorKeyPressed); tampil di daftar shortcut Umum.
+- [x] Halaman tab baru + Pengaturan toolbar selalu tampil.
+      Tab beku Mode Beku tidak dibangunkan perubahan bounds
+      toolbar; mini player berfungsi saat toolbar muncul,
+      tombol media tetap jalan saat toolbar sembunyi.
+- [ ] Konfirmasi di laptop pemilik: hover tepi atas, Ctrl+L/
+      Ctrl+Shift+H dari halaman, drag title bar, jendela
+      sempit/pendek, mini player + Mode Beku tidak regresi.
+
 ## Milestone 5 — Kebutuhan harian (tertunda eksplisit dari 4)
 
 - [ ] Bookmark, history, download manager, find in page, zoom

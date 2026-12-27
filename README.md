@@ -64,6 +64,17 @@ Pengaturan dengan status live dan log; tab tidur 15 menit;
 mini player di tab strip dan tombol media keyboard selama
 Mode Beku aktif. Menunggu konfirmasi terukur di laptop
 pemilik (CPU/RAM Task Manager, lagu tidak putus, alt-tab).
+Milestone 4.1 — **toolbar atas sembunyi otomatis** atas
+permintaan pemilik (tampilan lebih bersih saat di website):
+tab strip + address bar + mini player hilang dan website
+memakai seluruh jendela; muncul lagi saat mouse menyentuh
+tepi atas jendela, Ctrl+L, atau pindah tab; sembunyi lagi
+setelah mouse pergi ±1,2 detik. Bawaan menyala (termasuk
+config lama), bisa dimatikan di Pengaturan > Umum atau tombol
+Auto-sembunyi di toolbar; Ctrl+Shift+H mengunci toolbar tetap
+tampil. Halaman tab baru dan Pengaturan selalu menampilkan
+toolbar. Muncul/hilang instan tanpa animasi geser supaya
+bounds WebView2 tidak di-resize tiap frame.
 Fitur harian (bookmark/history/download manager/find/zoom/
 profil privat) milestone 5.
 Iklan first-party tetap kucing-kucingan tanpa

@@ -1,5 +1,46 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.4.1 — Toolbar sembunyi otomatis
+
+Diminta pemilik 2026-12-27 supaya tampilan lebih bersih saat
+di website; pilihan pemilik: "toolbar atas sembunyi otomatis,
+hover muncul". Milestone 4 Mode Beku sudah terbit; tes Mode
+Beku terukur dan ukur ulang 10 lagu masih pending. Fitur
+harian tetap milestone 5.
+
+- **Sembunyi otomatis**: saat tab website aktif, tab strip +
+  nav/address bar + mini player + tombol Log/Pengaturan/Mode
+  Beku hilang dan website memakai seluruh jendela di bawah
+  title bar. Muncul/hilang instan tanpa animasi geser —
+  panel egui dan HWND anak WebView2 beda airspace, animasi
+  berarti me-resize bounds halaman tiap frame (reflow/
+  berkedip); instan bersih lebih aman.
+- **Muncul lagi** saat mouse menyentuh zona tepi atas 6px
+  (jeda 120ms supaya lintasan ke title bar tidak memicu;
+  posisi kursor dibaca Windows read-only karena mouse di
+  atas WebView2 tidak sampai ke egui, dan hanya saat jendela
+  YukiSurf di depan), Ctrl+L, Ctrl+T, pindah tab
+  (Ctrl+Tab/Ctrl+1..9), panel Pengaturan/Log/perisai/izin/
+  picker terbuka, address bar sedang diedit, atau menu
+  konteks terbuka. Sembunyi lagi 1,2 detik setelah mouse
+  meninggalkan toolbar dan tenggang shortcut (1,6 detik)
+  habis; hysteresis mencegah kedip di perbatasan. Drag
+  title bar tidak menyembunyikan toolbar.
+- **Kontrol**: toggle persisten di Pengaturan > Umum dan
+  tombol cepat Auto-sembunyi di toolbar. Bawaan menyala,
+  termasuk config lama tanpa field ini, sesuai permintaan
+  pemilik; pilihan mati tersimpan dan dihormati.
+  Ctrl+Shift+H mengunci toolbar tetap tampil / kembali
+  otomatis (sesi ini saja, bekerja dari halaman saat toolbar
+  sembunyi), tercantum di daftar shortcut Umum. Toggle dan
+  kunci dicatat di log; hover rutin tidak (anti spam).
+- Halaman tab baru dan Pengaturan selalu menampilkan
+  toolbar. Perubahan bounds karena toolbar tidak
+  membangunkan tab beku Mode Beku; mini player berfungsi
+  saat toolbar muncul dan tombol media keyboard tetap jalan
+  saat toolbar sembunyi. Pengaturan/sesi/toggle lain tidak
+  reset, config lama terbaca.
+
 ## v0.1.0-milestone.4 — Mode Beku + tab tidur + mini player
 
 Disetujui pemilik 2026-12-27 termasuk mini player sekalian di

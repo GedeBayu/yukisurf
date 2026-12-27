@@ -98,6 +98,25 @@ fn daily_panel_layout(available: egui::Vec2) -> (f32, f32, f32) {
     (width, height, left)
 }
 
+/// Lebar tab seragam (5.1.1): semua tab sama persis apa pun
+/// judul/favicon/label Privat/indikatornya. Area tab dibagi
+/// rata, dibatasi 110..=220; di bawah 110 strip scroll
+/// horizontal, tidak ada tab lebih lebar dari yang lain.
+fn uniform_tab_width(tab_area: f32, count: usize) -> f32 {
+    (tab_area / count.max(1) as f32).clamp(110.0, 220.0)
+}
+
+/// Lebar judul di dalam tab: sisa persis setelah margin
+/// kartu 14, favicon 15, tombol tutup 16, indikator
+/// tambahan (`extras`: beku/audio/pin/privat) dan celah
+/// antar elemen 6. Judul diberi lebar ini dan terpotong
+/// rapi — label berlebar bebas mendorong frame tab
+/// melebar mengikuti judul panjang (screenshot pemilik).
+fn tab_title_width(tab_width: f32, extras: f32, elements: usize) -> f32 {
+    let gaps = 6.0 * elements.saturating_sub(1) as f32;
+    (tab_width - 14.0 - 15.0 - 16.0 - extras - gaps).max(24.0)
+}
+
 /// Bagi lebar isi jadi dua kolom (celah SETTINGS_GAP) bila tiap
 /// kolom minimal `min_each`; None = satu kolom bertumpuk.
 fn split_columns(content_width: f32, left_ratio: f32, min_each: f32) -> Option<(f32, f32)> {
@@ -2624,8 +2643,7 @@ impl YukiSurfApp {
                 (false, false) => 640.0,
             };
             let tab_area = (ui.available_width() - reserved).max(160.0);
-            let count = self.tabs.len().max(1) as f32;
-            let tab_width = (tab_area / count).clamp(110.0, 210.0);
+            let tab_width = uniform_tab_width(tab_area, self.tabs.len());
             let mut activate: Option<usize> = None;
             let mut close: Option<usize> = None;
             let mut pin_toggle: Option<usize> = None;
@@ -2663,10 +2681,11 @@ impl YukiSurfApp {
                                 .corner_radius(egui::CornerRadius::same(10))
                                 .inner_margin(egui::Margin::symmetric(7, 4));
                             frame.show(ui, |ui| {
-                                ui.set_width(tab_width - 16.0);
+                                ui.set_width(tab_width - 14.0);
+                                ui.set_max_width(tab_width - 14.0);
                                 ui.horizontal(|ui| {
                                     if tab.loading {
-                                        ui.add(egui::Spinner::new().size(13.0));
+                                        ui.add_sized([15.0, 15.0], egui::Spinner::new().size(13.0));
                                     } else if let Some(favicon) = &tab.favicon {
                                         ui.add(
                                             egui::Image::new(favicon)
@@ -2680,10 +2699,14 @@ impl YukiSurfApp {
                                             .unwrap_or('Y')
                                             .to_uppercase()
                                             .to_string();
-                                        ui.label(
-                                            egui::RichText::new(initial)
-                                                .color(theme::ACCENT)
-                                                .strong(),
+                                        ui.add_sized(
+                                            [15.0, 15.0],
+                                            egui::Label::new(
+                                                egui::RichText::new(initial)
+                                                    .color(theme::ACCENT)
+                                                    .strong(),
+                                            )
+                                            .halign(egui::Align::Center),
                                         );
                                     }
                                     // Indikator Mode Beku: salju =
@@ -2720,11 +2743,15 @@ impl YukiSurfApp {
                                             egui::Sense::hover(),
                                         );
                                         draw_lock(ui.painter(), rect, theme::ACCENT);
-                                        ui.label(
-                                            egui::RichText::new("Privat")
-                                                .small()
-                                                .strong()
-                                                .color(theme::ACCENT),
+                                        ui.add_sized(
+                                            [34.0, 15.0],
+                                            egui::Label::new(
+                                                egui::RichText::new("Privat")
+                                                    .small()
+                                                    .strong()
+                                                    .color(theme::ACCENT),
+                                            )
+                                            .halign(egui::Align::Min),
                                         );
                                     }
                                     let title = if tab.title.is_empty() {
@@ -2732,7 +2759,29 @@ impl YukiSurfApp {
                                     } else {
                                         tab.title.clone()
                                     };
-                                    let label = ui.add(
+                                    // Lebar judul = sisa persis
+                                    // tab seragam; indikator
+                                    // tambahan mengurangi judul,
+                                    // bukan melebarkan tab.
+                                    let mut extras = 0.0;
+                                    let mut elements = 3usize; // favicon, judul, tutup
+                                    if tab.frozen {
+                                        extras += 14.0;
+                                        elements += 1;
+                                    } else if tab.playing_audio {
+                                        extras += 12.0;
+                                        elements += 1;
+                                    }
+                                    if tab.pinned_no_freeze {
+                                        extras += 10.0;
+                                        elements += 1;
+                                    }
+                                    if tab.private {
+                                        extras += 13.0 + 34.0;
+                                        elements += 2;
+                                    }
+                                    let label = ui.add_sized(
+                                        [tab_title_width(tab_width, extras, elements), 18.0],
                                         egui::Label::new(egui::RichText::new(title).color(
                                             if is_active {
                                                 theme::TEXT
@@ -2741,6 +2790,7 @@ impl YukiSurfApp {
                                             },
                                         ))
                                         .truncate()
+                                        .halign(egui::Align::Min)
                                         .sense(egui::Sense::click()),
                                     );
                                     if label.clicked() {
@@ -2928,6 +2978,7 @@ impl YukiSurfApp {
                                                     .color(theme::TEXT),
                                             )
                                             .truncate()
+                                            .halign(egui::Align::Min)
                                             .sense(egui::Sense::click()),
                                         );
                                         if label.clicked() {
@@ -3402,7 +3453,8 @@ impl YukiSurfApp {
                                     egui::Label::new(
                                         egui::RichText::new(&suggestion.title).color(theme::TEXT),
                                     )
-                                    .truncate(),
+                                    .truncate()
+                                    .halign(egui::Align::Min),
                                 );
                                 ui.add(
                                     egui::Label::new(
@@ -3410,7 +3462,8 @@ impl YukiSurfApp {
                                             .small()
                                             .color(theme::TEXT_DIM),
                                     )
-                                    .truncate(),
+                                    .truncate()
+                                    .halign(egui::Align::Min),
                                 );
                             });
                         });
@@ -3580,14 +3633,16 @@ impl YukiSurfApp {
                                 .small()
                                 .color(theme::TEXT_DIM),
                         )
-                        .truncate(),
+                        .truncate()
+                        .halign(egui::Align::Min),
                     );
                 }
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(&uri).small().color(theme::TEXT_DIM),
                     )
-                    .truncate(),
+                    .truncate()
+                    .halign(egui::Align::Min),
                 );
                 if queued > 1 {
                     ui.label(
@@ -4109,7 +4164,8 @@ impl YukiSurfApp {
                                 egui::Label::new(
                                     egui::RichText::new(trigger).monospace().small(),
                                 )
-                                .truncate(),
+                                .truncate()
+                                .halign(egui::Align::Min),
                             );
                             if ui.button("Hapus").clicked() {
                                 remove_trigger = Some(index);
@@ -4858,6 +4914,7 @@ impl YukiSurfApp {
                                         egui::RichText::new(&bookmark.title).color(theme::TEXT),
                                     )
                                     .truncate()
+                                    .halign(egui::Align::Min)
                                     .sense(egui::Sense::click()),
                                 );
                                 if label.clicked() {
@@ -4892,7 +4949,8 @@ impl YukiSurfApp {
                                             .small()
                                             .color(theme::TEXT_DIM),
                                     )
-                                    .truncate(),
+                                    .truncate()
+                                    .halign(egui::Align::Min),
                                 );
                             });
                         });
@@ -5003,6 +5061,7 @@ impl YukiSurfApp {
                                         egui::RichText::new(&entry.title).color(theme::TEXT),
                                     )
                                     .truncate()
+                                    .halign(egui::Align::Min)
                                     .sense(egui::Sense::click()),
                                 );
                                 if label.clicked() {
@@ -5037,7 +5096,8 @@ impl YukiSurfApp {
                                     .small()
                                     .color(theme::TEXT_DIM),
                                 )
-                                .truncate(),
+                                .truncate()
+                                .halign(egui::Align::Min),
                             );
                         });
                         ui.separator();
@@ -5113,7 +5173,8 @@ impl YukiSurfApp {
                                         .strong()
                                         .color(theme::TEXT),
                                 )
-                                .truncate(),
+                                .truncate()
+                                .halign(egui::Align::Min),
                             );
                             if record.private {
                                 ui.label(
@@ -5158,7 +5219,8 @@ impl YukiSurfApp {
                                     .small()
                                     .color(theme::TEXT_DIM),
                                 )
-                                .truncate(),
+                                .truncate()
+                                .halign(egui::Align::Min),
                             );
                         } else {
                             let size = record
@@ -5177,7 +5239,8 @@ impl YukiSurfApp {
                                         .small()
                                         .color(theme::TEXT_DIM),
                                 )
-                                .truncate(),
+                                .truncate()
+                                .halign(egui::Align::Min),
                             );
                         }
                         if !record.private && !record.source_url.is_empty() {
@@ -5187,7 +5250,8 @@ impl YukiSurfApp {
                                         .small()
                                         .color(theme::TEXT_DIM),
                                 )
-                                .truncate(),
+                                .truncate()
+                                .halign(egui::Align::Min),
                             );
                         }
                         ui.horizontal_wrapped(|ui| {
@@ -7347,8 +7411,8 @@ fn select_all_address(ctx: &egui::Context, id: egui::Id, text: &str) {
 mod tests {
     use super::{
         daily_panel_layout, filter_table_columns, settings_body_height, settings_layout,
-        split_columns, SettingsCategory, SETTINGS_GAP, SETTINGS_PAGE_PADDING,
-        SETTINGS_SIDEBAR_WIDTH,
+        split_columns, tab_title_width, uniform_tab_width, SettingsCategory, SETTINGS_GAP,
+        SETTINGS_PAGE_PADDING, SETTINGS_SIDEBAR_WIDTH,
     };
 
     #[test]
@@ -7447,6 +7511,29 @@ mod tests {
         let (width, height, _) = daily_panel_layout(egui::vec2(320.0, 300.0));
         assert!((240.0..=320.0).contains(&width));
         assert!(height >= 200.0);
+    }
+
+    #[test]
+    fn tab_width_uniform_for_all_tabs() {
+        // 2 tab area lebar (screenshot pemilik): keduanya
+        // 220 persis, judul panjang tidak melebarkan tab.
+        assert_eq!(uniform_tab_width(880.0, 2), 220.0);
+        // 8 tab: menyusut seragam membagi area rata.
+        assert_eq!(uniform_tab_width(1280.0, 8), 160.0);
+        // Jendela sempit/banyak tab: lantai 110, strip scroll.
+        assert_eq!(uniform_tab_width(480.0, 8), 110.0);
+        assert_eq!(uniform_tab_width(160.0, 1), 160.0);
+        // Judul = sisa persis: tab 220 biasa (favicon+judul+
+        // tutup, 2 celah) dan tab privat (gembok+label,
+        // 4 celah) total isi sama-sama 220-14 margin.
+        let plain = tab_title_width(220.0, 0.0, 3);
+        assert!((14.0 + 15.0 + plain + 16.0 + 12.0 - 220.0).abs() < 0.5);
+        let private = tab_title_width(220.0, 47.0, 5);
+        assert!((14.0 + 15.0 + 47.0 + private + 16.0 + 24.0 - 220.0).abs() < 0.5);
+        assert!(private < plain, "indikator mengurangi judul, bukan tab");
+        // Tab minimum 110 dengan semua indikator: judul
+        // tetap positif terbaca sebagian.
+        assert!(tab_title_width(110.0, 71.0, 7) >= 24.0);
     }
 
     #[test]

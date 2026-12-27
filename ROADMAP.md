@@ -337,6 +337,9 @@ paragraf Tab privat justified bercelah.
       scroll internal, kosong wrap tidak terpotong
 - [x] Tab privat baris pendek rata tengah; perisai/izin/
       picker/saran/find/toolbar sempit pola sama diperbaiki
+- [x] 5.1.1: judul item daftar rata kiri konsisten
+      (judul pendek tidak lagi rata tengah); lebar tab
+      seragam 110..=220, tutup selalu posisi sama
 - [ ] Konfirmasi laptop pemilik: tiga panel + tab privat
       fullscreen dan jendela sempit vs screenshot lama
 

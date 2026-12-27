@@ -189,6 +189,16 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   vertical_centered jadi justified bercelah). Panel
   perisai/izin/picker/saran/find/toolbar sempit memakai
   pola vertikal + lebar dibatasi jendela yang sama.
+  **5.1.1**: label judul daftar berlebar tetap wajib
+  `.halign(Align::Min)` — tanpa itu judul pendek rata
+  tengah sementara judul panjang rata kiri (screenshot
+  pemilik); diterapkan ke Riwayat/Bookmark/Unduhan/
+  saran alamat/pemicu/mini player/izin. Lebar tab
+  seragam `uniform_tab_width` 110..=220 + judul
+  `tab_title_width` sisa persis: label judul tab berlebar
+  bebas mendorong frame melebar mengikuti judul panjang,
+  jangan kembalikan; indikator mengurangi judul, bukan
+  melebarkan tab.
 - `src/theme.rs` — palet Yukino Glass + snowflake gambar manual.
 - `tools/make_icon.py` — ikon programatis (navy, Y ice-blue,
   snowflake) ke `assets/yukisurf.png` + `.ico` multi-ukuran;

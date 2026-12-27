@@ -1,5 +1,22 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.5.1.1 — Judul daftar rata kiri
+
+Screenshot pemilik 5.1: judul Riwayat panjang rata kiri
+tetapi judul pendek ("(190) YouTube", "YouTube Music")
+rata tengah. Penyebab: label judul diberi lebar tetap
+dan teks pendek diratakan tengah bawaan. Sekarang semua
+judul + baris alamat/detail item Riwayat, Bookmark, dan
+Unduhan rata kiri eksplisit apa pun panjangnya; tombol
+Hapus/Edit tetap kanan. Pola sama diterapkan ke saran
+alamat, daftar pemicu Mode Beku, mini player, dan kartu
+izin. Lebar tab kini seragam persis (maks 220, menyusut
+rata sampai minimum 110 lalu strip scroll horizontal):
+judul panjang terpotong rapi dan tombol tutup selalu di
+posisi kanan yang sama, apa pun favicon/label Privat/
+indikator audio/beku/pin. Layout drawer 5.1 dan
+perilaku fitur tidak berubah.
+
 ## v0.1.0-milestone.5.1 — Layout panel diperbaiki
 
 Dari 4 screenshot pemilik milestone 5 ("layout nya masih

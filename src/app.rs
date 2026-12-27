@@ -15,8 +15,9 @@ use crate::adblock::{
 use crate::address::{fallback_title, resolve_input, SearchEngine, NEW_TAB_URL};
 use crate::freeze::{
     compute_state, decide_tab, foreground_info, normalize_trigger, parse_media_control_result,
-    parse_media_info, running_triggers, trigger_matches, FreezeReason, FreezeState, ManualOverride,
-    MediaAction, MediaInfo, MediaKeyEvent, MediaKeyGuard, TabDecision, TabFreezeInput,
+    parse_media_info, running_triggers, trigger_matches, AudioDebounce, AudioTransition,
+    FreezeReason, FreezeState, ManualOverride, MediaAction, MediaInfo, MediaKeyEvent,
+    MediaKeyGuard, TabDecision, TabFreezeInput,
 };
 use crate::store::{Config, CustomRule, Session, SessionTab, SitePermission, Store};
 use crate::theme;
@@ -183,7 +184,15 @@ struct Tab {
     suspend_pending: bool,
     last_suspend_attempt: Option<Instant>,
     pinned_no_freeze: bool,
+    /// Keadaan audio STABIL (hasil debounce), satu-satunya
+    /// yang dipakai keputusan pembekuan/ikon/mini player/log.
     playing_audio: bool,
+    /// Debounce nilai mentah IsDocumentPlayingAudio dari
+    /// event + polling (4.1.1: kedip singkat diredam, lihat
+    /// freeze::AudioDebounce).
+    audio_debounce: AudioDebounce,
+    /// Titik nol jam monoton debounce tab ini.
+    audio_epoch: Instant,
     audio_error_logged: bool,
     last_audio_end: Option<Instant>,
     last_active_at: Instant,
@@ -217,6 +226,8 @@ impl Tab {
             last_suspend_attempt: None,
             pinned_no_freeze: false,
             playing_audio: false,
+            audio_debounce: AudioDebounce::new(),
+            audio_epoch: Instant::now(),
             audio_error_logged: false,
             last_audio_end: None,
             last_active_at: Instant::now(),
@@ -758,31 +769,51 @@ impl YukiSurfApp {
 
     // --- Mode Beku + tab tidur + mini player (milestone 4) ---
 
-    /// Catat perubahan keadaan audio satu tab. Tab audio jadi
-    /// tab musik mini player dan tidak pernah dibekukan; saat
-    /// audio berhenti masa tenggang mulai berjalan.
+    /// Umpan satu nilai mentah IsDocumentPlayingAudio (event
+    /// WebView2 atau polling shell — keduanya lewat sini) ke
+    /// debounce tab. Hanya transisi STABIL yang mengubah
+    /// state dan dicatat log: mulai diakui segera, berhenti
+    /// setelah "tidak audio" stabil 3 detik (4.1.1; log
+    /// pemilik 2026-12-27 menunjukkan nilai mentah berosilasi
+    /// belasan kali di tab YouTube biasa dan tiap osilasi
+    /// dulu jadi dua baris log + reset masa tenggang).
     fn set_tab_audio(&mut self, index: usize, playing: bool) {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
-        if tab.playing_audio == playing {
+        let now_ms = tab.audio_epoch.elapsed().as_millis() as u64;
+        let Some(transition) = tab.audio_debounce.observe(playing, now_ms) else {
             return;
-        }
-        tab.playing_audio = playing;
+        };
+        tab.playing_audio = tab.audio_debounce.stable_playing();
         let title = tab.title.clone();
         let id = tab.id;
-        if playing {
-            tab.last_audio_end = None;
-            self.media_tab_id = Some(id);
-            self.freeze_log_line(format!(
-                "Tab audio terdeteksi: \"{title}\" — dikecualikan dari pembekuan, mini player aktif."
-            ));
-        } else {
-            tab.last_audio_end = Some(Instant::now());
-            self.freeze_log_line(format!(
-                "Audio berhenti di \"{title}\"; masa tenggang {} detik sebelum boleh dibekukan.",
-                self.config.freeze_grace_secs
-            ));
+        match transition {
+            AudioTransition::Started => {
+                tab.last_audio_end = None;
+                self.media_tab_id = Some(id);
+                self.freeze_log_line(format!(
+                    "Tab audio terdeteksi: \"{title}\" — dikecualikan dari pembekuan, mini player aktif."
+                ));
+            }
+            AudioTransition::Stopped {
+                stopped_at_ms,
+                flickers_suppressed,
+            } => {
+                // Masa tenggang dihitung dari awal senyap yang
+                // tidak terputus, bukan dari konfirmasi debounce.
+                let silent_for = Duration::from_millis(now_ms.saturating_sub(stopped_at_ms));
+                tab.last_audio_end = Instant::now().checked_sub(silent_for);
+                let flicker_note = if flickers_suppressed > 0 {
+                    format!(" ({flickers_suppressed} kedip deteksi singkat diredam)")
+                } else {
+                    String::new()
+                };
+                self.freeze_log_line(format!(
+                    "Audio berhenti di \"{title}\"; masa tenggang {} detik sebelum boleh dibekukan.{flicker_note}",
+                    self.config.freeze_grace_secs
+                ));
+            }
         }
     }
 
@@ -1093,9 +1124,11 @@ impl YukiSurfApp {
             }
             match tab.view.as_ref().unwrap().is_playing_audio() {
                 Ok(playing) => {
-                    if playing != tab.playing_audio {
-                        audio_changes.push((index, playing));
-                    }
+                    // Semua hasil polling diumpan ke debounce,
+                    // bukan hanya yang beda dari state stabil:
+                    // umpan berulang inilah yang mengonfirmasi
+                    // berhenti stabil / membatalkan calon berhenti.
+                    audio_changes.push((index, playing));
                 }
                 Err(e) => {
                     if !tab.audio_error_logged {
@@ -1473,7 +1506,7 @@ impl YukiSurfApp {
                         // berlaku lagi untuk mini player.
                         tab.media = None;
                         tab.media_error_logged = false;
-                        if tab.playing_audio {
+                        if tab.audio_debounce.reset_for_navigation() {
                             tab.playing_audio = false;
                             tab.last_audio_end = Some(Instant::now());
                         }

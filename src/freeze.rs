@@ -253,6 +253,128 @@ pub fn decide_tab(
     }
 }
 
+/// Berapa lama nilai "tidak audio" harus stabil sebelum
+/// berhentinya diakui (milestone 4.1.1). Log perangkat pemilik
+/// 2026-12-27 menunjukkan IsDocumentPlayingAudio berosilasi di
+/// tab YouTube biasa: pasangan "audio berhenti" / "tab audio
+/// terdeteksi" berulang belasan kali, kadang pada detik yang
+/// sama, karena event IsDocumentPlayingAudioChanged dan polling
+/// shell sama-sama menulis state tanpa debounce. Tiga detik
+/// cukup menelan kedip buffering/pause singkat tanpa menunda
+/// pengakuan berhenti yang nyata secara berarti.
+pub const AUDIO_STOP_STABLE_MS: u64 = 3_000;
+
+/// Transisi audio yang sudah stabil dan layak dicatat log.
+/// Kedip singkat tidak pernah menghasilkan transisi ini.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioTransition {
+    /// Audio mulai: diakui SEGERA (asimetris — tab yang
+    /// mungkin sedang memutar audio tidak boleh dibekukan).
+    Started,
+    /// Audio berhenti dan nilai "tidak audio" sudah stabil
+    /// selama AUDIO_STOP_STABLE_MS. `stopped_at_ms` adalah
+    /// awal masa senyap yang tidak terputus itu, jadi masa
+    /// tenggang dihitung dari berhentinya yang nyata dan
+    /// tidak di-reset kedip singkat sesudahnya.
+    Stopped {
+        stopped_at_ms: u64,
+        /// Kedip "berhenti" singkat yang diredam selama audio
+        /// berjalan sebelum berhenti stabil ini (ringkasan
+        /// log satu baris, bukan baris per kedip).
+        flickers_suppressed: u64,
+    },
+}
+
+/// Debounce deteksi audio satu tab (logika murni, waktu
+/// monoton milidetik dari pemanggil supaya teruji tanpa jam).
+/// Semua sumber (event WebView2 dan polling shell) wajib
+/// masuk lewat `observe` yang sama; state stabil di sini
+/// adalah satu-satunya kebenaran untuk keputusan pembekuan,
+/// ikon tab, mini player, dan log.
+#[derive(Clone, Debug, Default)]
+pub struct AudioDebounce {
+    stable_playing: bool,
+    pending_stop_since_ms: Option<u64>,
+    suppressed_flickers: u64,
+}
+
+impl AudioDebounce {
+    pub fn new() -> AudioDebounce {
+        AudioDebounce::default()
+    }
+
+    /// Keadaan audio yang sudah stabil (yang dipakai shell).
+    pub fn stable_playing(&self) -> bool {
+        self.stable_playing
+    }
+
+    /// Jumlah kedip "berhenti" singkat yang diredam sejak
+    /// transisi stabil terakhir (di produksi dilaporkan lewat
+    /// AudioTransition::Stopped; getter ini untuk tes).
+    #[cfg(test)]
+    pub fn suppressed_flickers(&self) -> u64 {
+        self.suppressed_flickers
+    }
+
+    /// Amati satu nilai mentah IsDocumentPlayingAudio.
+    /// Mengembalikan transisi hanya bila keadaan stabil
+    /// benar-benar berubah:
+    /// - nilai "audio" membatalkan calon berhenti yang sedang
+    ///   menunggu (dihitung sebagai kedip teredam) dan, bila
+    ///   state stabil belum audio, langsung diakui Started;
+    /// - nilai "tidak audio" saat state stabil audio hanya
+    ///   memulai penantian; Stopped diakui setelah nilai itu
+    ///   bertahan AUDIO_STOP_STABLE_MS tanpa disela "audio".
+    ///
+    /// Polling shell tiap detik yang terus mengumpan nilai
+    /// yang sama adalah yang mengonfirmasi berhenti stabil;
+    /// tanpa umpan lanjutan state tetap audio (aman: tidak
+    /// dibekukan atas dasar tebakan).
+    pub fn observe(&mut self, playing: bool, now_ms: u64) -> Option<AudioTransition> {
+        if playing {
+            if self.pending_stop_since_ms.take().is_some() {
+                self.suppressed_flickers += 1;
+            }
+            if self.stable_playing {
+                None
+            } else {
+                self.stable_playing = true;
+                self.suppressed_flickers = 0;
+                Some(AudioTransition::Started)
+            }
+        } else if !self.stable_playing {
+            self.pending_stop_since_ms = None;
+            None
+        } else {
+            let since = *self.pending_stop_since_ms.get_or_insert(now_ms);
+            if now_ms.saturating_sub(since) >= AUDIO_STOP_STABLE_MS {
+                self.stable_playing = false;
+                self.pending_stop_since_ms = None;
+                let flickers_suppressed = self.suppressed_flickers;
+                self.suppressed_flickers = 0;
+                Some(AudioTransition::Stopped {
+                    stopped_at_ms: since,
+                    flickers_suppressed,
+                })
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Dokumen baru (navigasi): keadaan audio lama tidak
+    /// berlaku. Mengembalikan apakah state stabil sebelumnya
+    /// audio, supaya pemanggil bisa memulai masa tenggang
+    /// seperti sebelumnya. Kedip teredam ikut dibuang.
+    pub fn reset_for_navigation(&mut self) -> bool {
+        let was_playing = self.stable_playing;
+        self.stable_playing = false;
+        self.pending_stop_since_ms = None;
+        self.suppressed_flickers = 0;
+        was_playing
+    }
+}
+
 /// Aksi mini player / tombol media keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaAction {
@@ -1018,6 +1140,108 @@ mod tests {
             decide_tab(FreezeState::Full, ManualOverride::Auto, &tab),
             TabDecision::Awake(FreezeReason::Pinned)
         );
+    }
+
+    #[test]
+    fn audio_debounce_flicker_never_transitions() {
+        // Osilasi cepat seperti log pemilik 2026-12-27:
+        // pasangan berhenti/terdeteksi pada detik yang sama,
+        // berulang belasan kali. Tidak satu pun boleh jadi
+        // transisi (dan karenanya tidak ada baris log), state
+        // stabil tetap audio, masa tenggang tidak pernah mulai.
+        let mut audio = AudioDebounce::new();
+        assert_eq!(audio.observe(true, 0), Some(AudioTransition::Started));
+        let mut transitions = Vec::new();
+        for round in 0..15u64 {
+            let t = 1_000 + round * 5_000;
+            // "Berhenti" lalu "terdeteksi lagi" pada detik sama.
+            if let Some(tr) = audio.observe(false, t) {
+                transitions.push(tr);
+            }
+            if let Some(tr) = audio.observe(true, t) {
+                transitions.push(tr);
+            }
+            // Polling tiap detik tetap membaca audio.
+            if let Some(tr) = audio.observe(true, t + 1_000) {
+                transitions.push(tr);
+            }
+            assert!(audio.stable_playing());
+        }
+        assert!(
+            transitions.is_empty(),
+            "kedip jadi transisi: {transitions:?}"
+        );
+        assert_eq!(audio.suppressed_flickers(), 15);
+    }
+
+    #[test]
+    fn audio_debounce_stable_stop_once_with_grace_from_silence_start() {
+        let mut audio = AudioDebounce::new();
+        assert_eq!(audio.observe(true, 0), Some(AudioTransition::Started));
+        // Dua kedip singkat teredam dulu.
+        assert_eq!(audio.observe(false, 10_000), None);
+        assert_eq!(audio.observe(true, 10_500), None);
+        assert_eq!(audio.observe(false, 20_000), None);
+        assert_eq!(audio.observe(true, 21_000), None);
+        // Berhenti nyata mulai t=30.000; polling tiap detik
+        // mengonfirmasi. Belum stabil sebelum 3 detik penuh.
+        assert_eq!(audio.observe(false, 30_000), None);
+        assert_eq!(audio.observe(false, 31_000), None);
+        assert_eq!(audio.observe(false, 32_999), None);
+        assert!(audio.stable_playing());
+        // Tepat 3 detik senyap: satu transisi Stopped, masa
+        // tenggang dihitung dari awal senyap (30.000), bukan
+        // dari konfirmasi (33.000) dan bukan dari kedip lama.
+        assert_eq!(
+            audio.observe(false, 33_000),
+            Some(AudioTransition::Stopped {
+                stopped_at_ms: 30_000,
+                flickers_suppressed: 2,
+            })
+        );
+        assert!(!audio.stable_playing());
+        // Nilai "tidak audio" berikutnya tidak mengulang log.
+        assert_eq!(audio.observe(false, 34_000), None);
+        assert_eq!(audio.observe(false, 90_000), None);
+        assert_eq!(audio.suppressed_flickers(), 0);
+    }
+
+    #[test]
+    fn audio_debounce_restart_is_immediate_and_cancels_grace() {
+        let mut audio = AudioDebounce::new();
+        assert_eq!(audio.observe(true, 0), Some(AudioTransition::Started));
+        assert_eq!(audio.observe(false, 5_000), None);
+        assert_eq!(
+            audio.observe(false, 8_000),
+            Some(AudioTransition::Stopped {
+                stopped_at_ms: 5_000,
+                flickers_suppressed: 0,
+            })
+        );
+        // Audio jalan lagi: diakui pada pengamatan itu juga,
+        // tanpa menunggu stabil (asimetris, anti-beku).
+        assert_eq!(audio.observe(true, 40_000), Some(AudioTransition::Started));
+        assert!(audio.stable_playing());
+        // Calon berhenti yang disela audio tidak pernah jadi
+        // tenggang: berhenti 2,9 detik lalu jalan lagi.
+        assert_eq!(audio.observe(false, 50_000), None);
+        assert_eq!(audio.observe(true, 52_900), None);
+        assert!(audio.stable_playing());
+        assert_eq!(audio.suppressed_flickers(), 1);
+    }
+
+    #[test]
+    fn audio_debounce_navigation_reset() {
+        let mut audio = AudioDebounce::new();
+        assert!(!audio.reset_for_navigation());
+        assert_eq!(audio.observe(true, 0), Some(AudioTransition::Started));
+        assert_eq!(audio.observe(false, 1_000), None);
+        // Navigasi saat audio (dan calon berhenti) berjalan.
+        assert!(audio.reset_for_navigation());
+        assert!(!audio.stable_playing());
+        assert_eq!(audio.suppressed_flickers(), 0);
+        // Dokumen baru yang langsung memutar audio diakui lagi.
+        assert_eq!(audio.observe(true, 2_000), Some(AudioTransition::Started));
     }
 
     #[test]

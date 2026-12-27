@@ -115,7 +115,12 @@ penuh, daftar dua baris terbaca dengan scroll internal —
 bukan lagi kartu raksasa dengan isi menggantung di tengah
 dan teks terpotong tepi. Paragraf halaman Tab privat jadi
 baris pendek rata tengah. Toolbar dipadatkan di jendela
-sempit. Perilaku fitur milestone 5 tidak berubah; tes
+sempit. 5.1.1: judul item daftar (Riwayat/Bookmark/
+Unduhan) rata kiri konsisten apa pun panjangnya — judul
+pendek sebelumnya rata tengah; lebar tab seragam persis
+(maks 220, minimum 110 lalu scroll) dengan tombol tutup
+selalu di posisi yang sama. Perilaku fitur milestone 5
+tidak berubah; tes
 isolasi privat dan fitur harian di laptop masih pending.
 Iklan first-party tetap kucing-kucingan tanpa
 jaminan 100%.

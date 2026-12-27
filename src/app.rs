@@ -79,6 +79,25 @@ fn settings_body_height(available_height: f32, compact: bool) -> f32 {
     (available_height - chrome).max(200.0)
 }
 
+/// Drawer panel harian (Bookmark/Riwayat/Unduhan) 5.1:
+/// menempel tepi kanan, lebar tetap 520 di jendela lebar,
+/// maks 92% lebar tersedia di jendela sempit, tinggi penuh
+/// dikurangi napas atas/bawah 14. Mengembalikan
+/// (lebar panel, tinggi panel, jarak dari tepi kiri area).
+/// Screenshot pemilik milestone 5: kartu 820 di tengah
+/// menyisakan kiri kosong ±550 dan isi menggantung tengah
+/// karena dibangun dalam layout horizontal — drawer kanan
+/// + isi vertikal dari atas memperbaikinya.
+fn daily_panel_layout(available: egui::Vec2) -> (f32, f32, f32) {
+    let width = (available.x * 0.92)
+        .clamp(280.0, 520.0)
+        .min(available.x - 16.0)
+        .max(240.0);
+    let height = (available.y - 28.0).clamp(200.0, available.y.max(200.0));
+    let left = (available.x - width - 16.0).max(8.0);
+    (width, height, left)
+}
+
 /// Bagi lebar isi jadi dua kolom (celah SETTINGS_GAP) bila tiap
 /// kolom minimal `min_each`; None = satu kolom bertumpuk.
 fn split_columns(content_width: f32, left_ratio: f32, min_each: f32) -> Option<(f32, f32)> {
@@ -2595,7 +2614,15 @@ impl YukiSurfApp {
                     .tabs
                     .iter()
                     .any(|t| Some(t.id) == self.media_tab_id && t.media.is_some());
-            let reserved = if mini_visible { 1010.0 } else { 640.0 };
+            // Jendela sempit: label kanan dipadatkan supaya
+            // tab + mini player + tombol tidak tumpuk/potong.
+            let compact_toolbar = ui.available_width() < 1150.0;
+            let reserved = match (mini_visible, compact_toolbar) {
+                (true, true) => 700.0,
+                (true, false) => 1010.0,
+                (false, true) => 470.0,
+                (false, false) => 640.0,
+            };
             let tab_area = (ui.available_width() - reserved).max(160.0);
             let count = self.tabs.len().max(1) as f32;
             let tab_width = (tab_area / count).clamp(110.0, 210.0);
@@ -2760,7 +2787,10 @@ impl YukiSurfApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .selectable_label(self.panel == Panel::Settings, "Pengaturan")
+                    .selectable_label(
+                        self.panel == Panel::Settings,
+                        if compact_toolbar { "Atur" } else { "Pengaturan" },
+                    )
                     .clicked()
                 {
                     self.panel = if self.panel == Panel::Settings {
@@ -2780,7 +2810,13 @@ impl YukiSurfApp {
                 let auto_hide = ui.selectable_label(
                     self.config.toolbar_auto_hide,
                     if self.toolbar.locked() {
-                        "Toolbar terkunci"
+                        if compact_toolbar {
+                            "Terkunci"
+                        } else {
+                            "Toolbar terkunci"
+                        }
+                    } else if compact_toolbar {
+                        "Auto"
                     } else {
                         "Auto-sembunyi"
                     },
@@ -2844,7 +2880,7 @@ impl YukiSurfApp {
                     };
                 }
                 if ui
-                    .selectable_label(false, "Tab privat")
+                    .selectable_label(false, if compact_toolbar { "Privat" } else { "Tab privat" })
                     .on_hover_text(
                         "Tab privat baru (Ctrl+Shift+N): profil terpisah, tidak dicatat history/sesi",
                     )
@@ -2871,7 +2907,7 @@ impl YukiSurfApp {
                                     format!("{} — {}", media.title, media.artist)
                                 };
                                 ui.allocate_ui_with_layout(
-                                    egui::vec2(356.0, 28.0),
+                                    egui::vec2(if compact_toolbar { 230.0 } else { 356.0 }, 28.0),
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
                                         let (rect, _) = ui.allocate_exact_size(
@@ -2885,7 +2921,7 @@ impl YukiSurfApp {
                                             theme::ACCENT,
                                         );
                                         let label = ui.add_sized(
-                                            [196.0, 22.0],
+                                            [if compact_toolbar { 86.0 } else { 196.0 }, 22.0],
                                             egui::Label::new(
                                                 egui::RichText::new(title)
                                                     .small()
@@ -3334,7 +3370,10 @@ impl YukiSurfApp {
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
                 theme::glass_card().show(ui, |ui| {
-                    ui.set_width(response.rect.width().max(280.0));
+                    ui.set_width(response.rect.width().clamp(
+                        240.0,
+                        (ui.ctx().content_rect().width() - pos.x - 24.0).max(240.0),
+                    ));
                     for (index, suggestion) in suggestions.iter().enumerate() {
                         let selected = self.suggestion_index == Some(index);
                         let frame = egui::Frame::new()
@@ -3365,10 +3404,13 @@ impl YukiSurfApp {
                                     )
                                     .truncate(),
                                 );
-                                ui.label(
-                                    egui::RichText::new(&suggestion.url)
-                                        .small()
-                                        .color(theme::TEXT_DIM),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&suggestion.url)
+                                            .small()
+                                            .color(theme::TEXT_DIM),
+                                    )
+                                    .truncate(),
                                 );
                             });
                         });
@@ -3410,25 +3452,38 @@ impl YukiSurfApp {
                     .color(theme::TEXT),
             );
             if private {
-                // Penjelasan jujur batas profil privat.
-                ui.add_sized(
-                    [560.0, 64.0],
-                    egui::Label::new(
-                        egui::RichText::new(
-                            "Kunjungan di tab privat tidak dicatat ke history, tidak dipulihkan                              setelah aplikasi ditutup, dan cookie/login terpisah dari tab biasa.                              Profil privat dibersihkan saat tab privat terakhir ditutup.                              Yang tetap tersimpan hanya yang kamu pilih sendiri: bookmark                              (Ctrl+D) dan berkas unduhan. Situs dan penyedia jaringan tetap                              bisa melihat kunjunganmu.",
-                        )
-                        .color(theme::TEXT_DIM),
-                    )
-                    .wrap(),
+                // Penjelasan jujur batas profil privat: baris
+                // pendek rata tengah, lebar maks 560. Jangan
+                // satu paragraf Label wrap di vertical_centered
+                // — teks jadi justified bercelah besar dan
+                // baris bertumpuk (screenshot pemilik 5.1).
+                let text_width = (ui.available_width() - 32.0).clamp(240.0, 560.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(text_width, 96.0),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        for line in [
+                            "Kunjungan di tab privat tidak dicatat ke history",
+                            "dan tidak dipulihkan setelah aplikasi ditutup.",
+                            "Cookie dan login terpisah dari tab biasa;",
+                            "profil privat dibersihkan saat tab privat terakhir ditutup.",
+                            "Yang tetap tersimpan hanya pilihanmu sendiri:",
+                            "bookmark (Ctrl+D) dan berkas unduhan.",
+                            "Situs dan penyedia jaringan tetap bisa melihat kunjunganmu.",
+                        ] {
+                            ui.label(egui::RichText::new(line).size(14.0).color(theme::TEXT_DIM));
+                        }
+                    },
                 );
             } else {
                 ui.label(
-                    egui::RichText::new("Tenang, ringan, bebas gangguan.")
-                        .color(theme::TEXT_DIM),
+                    egui::RichText::new("Tenang, ringan, bebas gangguan.").color(theme::TEXT_DIM),
                 );
             }
             ui.add_space(18.0);
-            let width = (ui.available_width() * 0.62).clamp(320.0, 640.0);
+            let width = (ui.available_width() * 0.62)
+                .clamp(240.0, 640.0)
+                .min((ui.available_width() - 32.0).max(200.0));
             let response = ui.add_sized(
                 [width, 36.0],
                 egui::TextEdit::singleline(&mut self.address_text)
@@ -3464,9 +3519,11 @@ impl YukiSurfApp {
                 ("GitHub", "https://github.com"),
                 ("DuckDuckGo", "https://duckduckgo.com"),
             ];
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let total = links.len() as f32 * 132.0;
-                ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
+                if ui.available_width() >= total {
+                    ui.add_space((ui.available_width() - total) / 2.0);
+                }
                 for (label, url) in links {
                     if ui
                         .add_sized([124.0, 40.0], egui::Button::new(label))
@@ -3505,7 +3562,8 @@ impl YukiSurfApp {
         ui.add_space(60.0);
         ui.vertical_centered(|ui| {
             theme::glass_card().show(ui, |ui| {
-                ui.set_width(460.0);
+              ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - 64.0).clamp(260.0, 460.0));
                 ui.label(
                     egui::RichText::new("Permintaan izin situs")
                         .strong()
@@ -3516,10 +3574,13 @@ impl YukiSurfApp {
                         .color(theme::TEXT),
                 );
                 if !tab_title.is_empty() {
-                    ui.label(
-                        egui::RichText::new(format!("Tab: {tab_title}"))
-                            .small()
-                            .color(theme::TEXT_DIM),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("Tab: {tab_title}"))
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        )
+                        .truncate(),
                     );
                 }
                 ui.add(
@@ -3539,7 +3600,7 @@ impl YukiSurfApp {
                     );
                 }
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Izinkan sekali").clicked() {
                         self.resolve_permission(true, false);
                     }
@@ -3553,13 +3614,17 @@ impl YukiSurfApp {
                         self.resolve_permission(false, true);
                     }
                 });
-                ui.label(
-                    egui::RichText::new(
-                        "Keputusan \"selalu\" tersimpan per situs dan bisa dicabut                          di Pengaturan. Tanpa jawaban dalam 60 detik, izin ditolak.",
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "Keputusan \"selalu\" tersimpan per situs dan bisa dicabut di Pengaturan. Tanpa jawaban dalam 60 detik, izin ditolak.",
+                        )
+                        .small()
+                        .color(theme::TEXT_DIM),
                     )
-                    .small()
-                    .color(theme::TEXT_DIM),
+                    .wrap(),
                 );
+              });
             });
         });
     }
@@ -3573,68 +3638,73 @@ impl YukiSurfApp {
         ui.add_space(60.0);
         ui.vertical_centered(|ui| {
             theme::glass_card().show(ui, |ui| {
-                ui.set_width(460.0);
-                ui.label(
-                    egui::RichText::new("Sembunyikan elemen ini?")
-                        .strong()
-                        .size(18.0),
-                );
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Elemen di {host} sudah disembunyikan sebagai pratinjau."
-                    ))
-                    .color(theme::TEXT_DIM),
-                );
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!("{host}##{selector}"))
-                            .monospace()
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 64.0).clamp(260.0, 460.0));
+                    ui.label(
+                        egui::RichText::new("Sembunyikan elemen ini?")
+                            .strong()
+                            .size(18.0),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Elemen di {host} sudah disembunyikan sebagai pratinjau."
+                        ))
+                        .color(theme::TEXT_DIM),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("{host}##{selector}"))
+                                .monospace()
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        )
+                        .selectable(true),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Simpan").clicked() {
+                            let rule = format!("{host}##{selector}");
+                            if self.config.picker_rules.contains(&rule) {
+                                self.log_line(format!(
+                                    "Aturan picker sudah ada, tidak didobel: {rule}"
+                                ));
+                            } else {
+                                self.config.picker_rules.push(rule.clone());
+                                self.save_config();
+                                self.log_line(format!("Aturan picker disimpan: {rule}"));
+                            }
+                            if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
+                                if let Some(view) = tab.view.as_ref() {
+                                    view.picker_cleanup(false);
+                                }
+                            }
+                            self.picker_pending = None;
+                            let ctx = ui.ctx().clone();
+                            self.start_filter_prepare(&ctx, false);
+                        }
+                        if ui.button("Batal").clicked() {
+                            if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
+                                if let Some(view) = tab.view.as_ref() {
+                                    view.picker_cleanup(true);
+                                }
+                            }
+                            self.log_line(
+                                "Element picker dibatalkan; elemen ditampilkan lagi.".to_string(),
+                            );
+                            self.picker_pending = None;
+                        }
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "Aturan tersimpan bisa dilihat/dihapus di Pengaturan > Adblock.",
+                            )
                             .small()
                             .color(theme::TEXT_DIM),
-                    )
-                    .selectable(true),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Simpan").clicked() {
-                        let rule = format!("{host}##{selector}");
-                        if self.config.picker_rules.contains(&rule) {
-                            self.log_line(format!(
-                                "Aturan picker sudah ada, tidak didobel: {rule}"
-                            ));
-                        } else {
-                            self.config.picker_rules.push(rule.clone());
-                            self.save_config();
-                            self.log_line(format!("Aturan picker disimpan: {rule}"));
-                        }
-                        if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
-                            if let Some(view) = tab.view.as_ref() {
-                                view.picker_cleanup(false);
-                            }
-                        }
-                        self.picker_pending = None;
-                        let ctx = ui.ctx().clone();
-                        self.start_filter_prepare(&ctx, false);
-                    }
-                    if ui.button("Batal").clicked() {
-                        if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
-                            if let Some(view) = tab.view.as_ref() {
-                                view.picker_cleanup(true);
-                            }
-                        }
-                        self.log_line(
-                            "Element picker dibatalkan; elemen ditampilkan lagi.".to_string(),
-                        );
-                        self.picker_pending = None;
-                    }
+                        )
+                        .wrap(),
+                    );
                 });
-                ui.label(
-                    egui::RichText::new(
-                        "Aturan tersimpan bisa dilihat/dihapus di Pengaturan > Adblock.",
-                    )
-                    .small()
-                    .color(theme::TEXT_DIM),
-                );
             });
         });
     }
@@ -4641,8 +4711,16 @@ impl YukiSurfApp {
 
     /// Panel kecil perisai: status adblock situs aktif + toggle
     /// per situs (whitelist persisten, berlaku setelah muat ulang).
-    /// Kerangka panel fitur harian: kartu kaca padat mengisi
-    /// area konten, daftar scroll internal.
+    /// Kerangka panel fitur harian 5.1: drawer kanan selebar
+    /// 520 (maks 92% jendela sempit), tinggi penuh di bawah
+    /// toolbar, isi vertikal mulai dari atas: header satu
+    /// baris (judul kiri, Tutup kanan), lalu isi panel
+    /// (cari lebar penuh + daftar scroll internal).
+    /// PENTING: jangan bangun di dalam `ui.horizontal` tanpa
+    /// `ui.vertical` di dalam kartu — layout horizontal
+    /// mewarisi ke isi kartu sehingga semua kontrol jadi satu
+    /// baris menggantung di tengah vertikal (screenshot
+    /// pemilik milestone 5).
     fn daily_panel_frame(
         &mut self,
         ui: &mut egui::Ui,
@@ -4650,52 +4728,57 @@ impl YukiSurfApp {
         content: impl FnOnce(&mut Self, &mut egui::Ui, f32),
     ) {
         let available = ui.available_size();
-        let width = (available.x - 32.0).clamp(320.0, 820.0);
-        let height = (available.y - 28.0).max(200.0);
+        let (width, height, left) = daily_panel_layout(available);
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.add_space(((available.x - width) / 2.0).max(8.0));
+        ui.horizontal_top(|ui| {
+            ui.add_space(left);
             theme::glass_card().show(ui, |ui| {
                 ui.set_width(width - 32.0);
                 ui.set_min_height(height - 32.0);
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(title).strong().size(18.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Tutup (Esc)").clicked() {
-                            self.panel = Panel::None;
-                        }
+                ui.vertical(|ui| {
+                    ui.set_width(width - 32.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(title).strong().size(18.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Tutup (Esc)").clicked() {
+                                self.panel = Panel::None;
+                            }
+                        });
                     });
+                    ui.add_space(8.0);
+                    // Sisa tinggi untuk cari + daftar: tinggi
+                    // panel - padding kartu 32 - header ±34 -
+                    // celah 8; daftar scroll mengisi sisanya.
+                    content(self, ui, (height - 106.0).max(120.0));
                 });
-                ui.add_space(6.0);
-                content(self, ui, height - 90.0);
             });
         });
     }
 
     fn bookmarks_panel(&mut self, ui: &mut egui::Ui) {
         self.daily_panel_frame(ui, "Bookmark", |app, ui, list_height| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Cari").color(theme::TEXT_DIM));
-                ui.add_sized(
-                    [ui.available_width(), 26.0],
-                    egui::TextEdit::singleline(&mut app.bookmark_search)
-                        .hint_text("Judul atau alamat bookmark"),
-                );
-            });
+            ui.add_sized(
+                [ui.available_width(), 30.0],
+                egui::TextEdit::singleline(&mut app.bookmark_search)
+                    .hint_text("Cari judul atau alamat bookmark"),
+            );
             // Edit nama bookmark terbuka (dari bintang/Ctrl+D
             // atau tombol Edit).
             if let Some((url, name)) = app.bookmark_edit.clone() {
                 ui.add_space(6.0);
                 theme::glass_card().show(ui, |ui| {
+                  ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
                     ui.label(
                         egui::RichText::new("Edit bookmark")
                             .strong()
                             .color(theme::ACCENT),
                     );
-                    ui.label(
-                        egui::RichText::new(&url)
-                            .small()
-                            .color(theme::TEXT_DIM),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&url).small().color(theme::TEXT_DIM),
+                        )
+                        .truncate(),
                     );
                     let mut edited = name.clone();
                     ui.add_sized(
@@ -4729,6 +4812,7 @@ impl YukiSurfApp {
                             app.bookmark_edit = None;
                         }
                     });
+                  });
                 });
             }
             ui.add_space(6.0);
@@ -4738,11 +4822,14 @@ impl YukiSurfApp {
                 .cloned()
                 .collect();
             if rows.is_empty() {
-                ui.label(
-                    egui::RichText::new(
-                        "Belum ada bookmark yang cocok. Tekan Ctrl+D atau bintang di toolbar untuk menambah halaman ini.",
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "Belum ada bookmark yang cocok. Tekan Ctrl+D atau bintang di toolbar untuk menambah halaman ini.",
+                        )
+                        .color(theme::TEXT_DIM),
                     )
-                    .color(theme::TEXT_DIM),
+                    .wrap(),
                 );
                 return;
             }
@@ -4754,48 +4841,60 @@ impl YukiSurfApp {
                 .max_height(list_height.max(120.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     for bookmark in &rows {
-                        ui.horizontal(|ui| {
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(15.0, 15.0),
-                                egui::Sense::hover(),
-                            );
-                            draw_star(ui.painter(), rect, theme::ACCENT, true);
-                            let label = ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&bookmark.title).color(theme::TEXT),
-                                )
-                                .truncate()
-                                .sense(egui::Sense::click()),
-                            );
-                            if label.clicked() {
-                                let new_tab =
-                                    ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
-                                open = Some((bookmark.url.clone(), new_tab));
-                            }
-                            if label.middle_clicked() {
-                                open = Some((bookmark.url.clone(), true));
-                            }
-                            label.on_hover_text(format!(
-                                "{}\nKlik: buka di tab aktif. Ctrl+klik/klik tengah: tab baru.",
-                                bookmark.url
-                            ));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("Hapus").clicked() {
-                                        remove = Some(bookmark.url.clone());
-                                    }
-                                    if ui.small_button("Edit").clicked() {
-                                        edit = Some(bookmark.clone());
-                                    }
-                                    ui.label(
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(15.0, 15.0),
+                                    egui::Sense::hover(),
+                                );
+                                draw_star(ui.painter(), rect, theme::ACCENT, true);
+                                let title_width = (ui.available_width() - 118.0).max(80.0);
+                                let label = ui.add_sized(
+                                    [title_width, 20.0],
+                                    egui::Label::new(
+                                        egui::RichText::new(&bookmark.title).color(theme::TEXT),
+                                    )
+                                    .truncate()
+                                    .sense(egui::Sense::click()),
+                                );
+                                if label.clicked() {
+                                    let new_tab =
+                                        ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                                    open = Some((bookmark.url.clone(), new_tab));
+                                }
+                                if label.middle_clicked() {
+                                    open = Some((bookmark.url.clone(), true));
+                                }
+                                label.on_hover_text(format!(
+                                    "{}\nKlik: buka di tab aktif. Ctrl+klik/klik tengah: tab baru.",
+                                    bookmark.url
+                                ));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("Hapus").clicked() {
+                                            remove = Some(bookmark.url.clone());
+                                        }
+                                        if ui.small_button("Edit").clicked() {
+                                            edit = Some(bookmark.clone());
+                                        }
+                                    },
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add_space(21.0);
+                                ui.add(
+                                    egui::Label::new(
                                         egui::RichText::new(&bookmark.url)
                                             .small()
                                             .color(theme::TEXT_DIM),
-                                    );
-                                },
-                            );
+                                    )
+                                    .truncate(),
+                                );
+                            });
                         });
                         ui.separator();
                     }
@@ -4834,21 +4933,25 @@ impl YukiSurfApp {
     fn history_panel(&mut self, ui: &mut egui::Ui) {
         self.daily_panel_frame(ui, "Riwayat", |app, ui, list_height| {
             if app.config.no_history {
-                ui.label(
-                    egui::RichText::new(
-                        "History tidak disimpan (toggle \"Jangan simpan history\" menyala di Pengaturan > Umum). Riwayat lama di bawah tetap ada sampai kamu hapus.",
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "History tidak disimpan (toggle \"Jangan simpan history\" menyala di Pengaturan > Umum). Riwayat lama di bawah tetap ada sampai kamu hapus.",
+                        )
+                        .color(theme::WARN),
                     )
-                    .color(theme::WARN),
+                    .wrap(),
                 );
                 ui.add_space(4.0);
             }
+            ui.add_sized(
+                [ui.available_width(), 30.0],
+                egui::TextEdit::singleline(&mut app.history_search)
+                    .hint_text("Cari judul atau alamat riwayat"),
+            );
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Cari").color(theme::TEXT_DIM));
-                ui.add_sized(
-                    [ui.available_width() - 150.0, 26.0],
-                    egui::TextEdit::singleline(&mut app.history_search)
-                        .hint_text("Judul atau alamat riwayat"),
-                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if app.history_clear_confirm {
                     if ui.button("Ya, hapus semua").clicked() {
                         app.history.clear();
@@ -4862,6 +4965,7 @@ impl YukiSurfApp {
                 } else if ui.button("Hapus semua").clicked() {
                     app.history_clear_confirm = true;
                 }
+                });
             });
             ui.add_space(6.0);
             let query = app.history_search.clone();
@@ -4870,9 +4974,12 @@ impl YukiSurfApp {
                 .cloned()
                 .collect();
             if rows.is_empty() {
-                ui.label(
-                    egui::RichText::new("Belum ada riwayat yang cocok.")
-                        .color(theme::TEXT_DIM),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("Belum ada riwayat yang cocok.")
+                            .color(theme::TEXT_DIM),
+                    )
+                    .wrap(),
                 );
                 return;
             }
@@ -4884,48 +4991,53 @@ impl YukiSurfApp {
                 .max_height(list_height.max(120.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     for entry in &rows {
-                        ui.horizontal(|ui| {
-                            let label = ui.add(
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let title_width = (ui.available_width() - 72.0).max(80.0);
+                                let label = ui.add_sized(
+                                    [title_width, 20.0],
+                                    egui::Label::new(
+                                        egui::RichText::new(&entry.title).color(theme::TEXT),
+                                    )
+                                    .truncate()
+                                    .sense(egui::Sense::click()),
+                                );
+                                if label.clicked() {
+                                    let new_tab =
+                                        ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                                    open = Some((entry.url.clone(), new_tab));
+                                }
+                                if label.middle_clicked() {
+                                    open = Some((entry.url.clone(), true));
+                                }
+                                label.on_hover_text(format!(
+                                    "{}\nKlik: buka di tab aktif. Ctrl+klik/klik tengah: tab baru.",
+                                    entry.url
+                                ));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("Hapus").clicked() {
+                                            remove = Some(entry.url.clone());
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(&entry.title).color(theme::TEXT),
+                                    egui::RichText::new(format!(
+                                        "{} · {} · {}x",
+                                        entry.url,
+                                        relative_time_label(now - entry.last_unix),
+                                        entry.visits
+                                    ))
+                                    .small()
+                                    .color(theme::TEXT_DIM),
                                 )
-                                .truncate()
-                                .sense(egui::Sense::click()),
-                            );
-                            if label.clicked() {
-                                let new_tab =
-                                    ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
-                                open = Some((entry.url.clone(), new_tab));
-                            }
-                            if label.middle_clicked() {
-                                open = Some((entry.url.clone(), true));
-                            }
-                            label.on_hover_text(format!(
-                                "{}\nKlik: buka di tab aktif. Ctrl+klik/klik tengah: tab baru.",
-                                entry.url
-                            ));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("Hapus").clicked() {
-                                        remove = Some(entry.url.clone());
-                                    }
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} · {}x",
-                                            relative_time_label(now - entry.last_unix),
-                                            entry.visits
-                                        ))
-                                        .small()
-                                        .color(theme::TEXT_DIM),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(&entry.url)
-                                            .small()
-                                            .color(theme::TEXT_DIM),
-                                    );
-                                },
+                                .truncate(),
                             );
                         });
                         ui.separator();
@@ -4959,11 +5071,14 @@ impl YukiSurfApp {
     fn downloads_panel(&mut self, ui: &mut egui::Ui) {
         self.daily_panel_frame(ui, "Unduhan", |app, ui, list_height| {
             if app.downloads.is_empty() {
-                ui.label(
-                    egui::RichText::new(
-                        "Belum ada unduhan. Berkas yang kamu unduh dari halaman akan muncul di sini dengan progresnya.",
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "Belum ada unduhan. Berkas yang kamu unduh dari halaman akan muncul di sini dengan progresnya.",
+                        )
+                        .color(theme::TEXT_DIM),
                     )
-                    .color(theme::TEXT_DIM),
+                    .wrap(),
                 );
                 return;
             }
@@ -4976,6 +5091,7 @@ impl YukiSurfApp {
                 .max_height(list_height.max(120.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     for record in &rows {
                         ui.horizontal(|ui| {
                             let (rect, _) = ui.allocate_exact_size(
@@ -4991,10 +5107,13 @@ impl YukiSurfApp {
                                     theme::TEXT_DIM
                                 },
                             );
-                            ui.label(
-                                egui::RichText::new(&record.file_name)
-                                    .strong()
-                                    .color(theme::TEXT),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&record.file_name)
+                                        .strong()
+                                        .color(theme::TEXT),
+                                )
+                                .truncate(),
                             );
                             if record.private {
                                 ui.label(
@@ -5029,14 +5148,17 @@ impl YukiSurfApp {
                                         .desired_width(ui.available_width()),
                                 );
                             }
-                            ui.label(
-                                egui::RichText::new(download_progress_text(
-                                    record.received_bytes,
-                                    record.total_bytes,
-                                    speed,
-                                ))
-                                .small()
-                                .color(theme::TEXT_DIM),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(download_progress_text(
+                                        record.received_bytes,
+                                        record.total_bytes,
+                                        speed,
+                                    ))
+                                    .small()
+                                    .color(theme::TEXT_DIM),
+                                )
+                                .truncate(),
                             );
                         } else {
                             let size = record
@@ -5049,20 +5171,26 @@ impl YukiSurfApp {
                             {
                                 detail.push_str(&format!(" — {}", record.interrupt_reason));
                             }
-                            ui.label(
-                                egui::RichText::new(detail)
-                                    .small()
-                                    .color(theme::TEXT_DIM),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(detail)
+                                        .small()
+                                        .color(theme::TEXT_DIM),
+                                )
+                                .truncate(),
                             );
                         }
                         if !record.private && !record.source_url.is_empty() {
-                            ui.label(
-                                egui::RichText::new(&record.source_url)
-                                    .small()
-                                    .color(theme::TEXT_DIM),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&record.source_url)
+                                        .small()
+                                        .color(theme::TEXT_DIM),
+                                )
+                                .truncate(),
                             );
                         }
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             match record.status {
                                 DownloadStatus::Running => {
                                     if ui.small_button("Jeda").clicked() {
@@ -5145,8 +5273,9 @@ impl YukiSurfApp {
     fn find_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Cari").color(theme::TEXT_DIM));
+            let find_width = (ui.available_width() - 190.0).clamp(140.0, 280.0);
             let response = ui.add_sized(
-                [280.0, 26.0],
+                [find_width, 26.0],
                 egui::TextEdit::singleline(&mut self.find_text).hint_text("Kata di halaman ini"),
             );
             if self.focus_find {
@@ -5227,10 +5356,11 @@ impl YukiSurfApp {
             })
             .unwrap_or_default();
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             ui.add_space(16.0);
             theme::glass_card().show(ui, |ui| {
-                ui.set_width(420.0);
+              ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - 64.0).clamp(260.0, 420.0));
                 ui.horizontal(|ui| {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(20.0, 24.0), egui::Sense::hover());
@@ -5332,7 +5462,7 @@ impl YukiSurfApp {
                         .color(theme::TEXT_DIM),
                     );
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui
                             .add_enabled(
                                 self.adblock.site_enabled(&host) && !private,
@@ -5362,13 +5492,17 @@ impl YukiSurfApp {
                     });
                 }
                 ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new(
-                        "Iklan first-party seperti Spotify/YouTube adalah                          kucing-kucingan; tidak ada jaminan 100%.",
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "Iklan first-party seperti Spotify/YouTube adalah kucing-kucingan; tidak ada jaminan 100%.",
+                        )
+                        .small()
+                        .color(theme::TEXT_DIM),
                     )
-                    .small()
-                    .color(theme::TEXT_DIM),
+                    .wrap(),
                 );
+              });
             });
         });
     }
@@ -7212,8 +7346,9 @@ fn select_all_address(ctx: &egui::Context, id: egui::Id, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        filter_table_columns, settings_body_height, settings_layout, split_columns,
-        SettingsCategory, SETTINGS_GAP, SETTINGS_PAGE_PADDING, SETTINGS_SIDEBAR_WIDTH,
+        daily_panel_layout, filter_table_columns, settings_body_height, settings_layout,
+        split_columns, SettingsCategory, SETTINGS_GAP, SETTINGS_PAGE_PADDING,
+        SETTINGS_SIDEBAR_WIDTH,
     };
 
     #[test]
@@ -7281,6 +7416,37 @@ mod tests {
         // Isi sempit bertumpuk satu kolom.
         assert!(split_columns(640.0, 0.45, 320.0).is_none());
         assert!(split_columns(768.0, 0.45, 300.0).is_some());
+    }
+
+    #[test]
+    fn daily_panel_drawer_right_full_height() {
+        // Fullscreen pemilik 1920x1080 (area konten ±1920x990):
+        // drawer 520 menempel kanan (jarak kiri 1384 + 520 +
+        // napas 16 = 1920), tinggi penuh - napas 28; bukan
+        // kartu 820 di tengah dengan kiri kosong.
+        let (width, height, left) = daily_panel_layout(egui::vec2(1920.0, 990.0));
+        assert_eq!(width, 520.0);
+        assert!((left + width + 16.0 - 1920.0).abs() < 0.5);
+        assert!((height + 28.0 - 990.0).abs() < 0.5);
+        // 1280: tetap 520, kanan menempel.
+        let (width, _, left) = daily_panel_layout(egui::vec2(1280.0, 700.0));
+        assert_eq!(width, 520.0);
+        assert!((left + width + 16.0 - 1280.0).abs() < 0.5);
+        // 800: maks 92% = 736 dibatasi 520, tetap muat.
+        let (width, _, left) = daily_panel_layout(egui::vec2(800.0, 600.0));
+        assert_eq!(width, 520.0);
+        assert!(left >= 8.0 && left + width <= 800.0);
+        // 480 sempit: 92% = 441,6, tidak keluar jendela;
+        // kolom cari = lebar panel - padding kartu 32.
+        let (width, height, left) = daily_panel_layout(egui::vec2(480.0, 500.0));
+        assert!((width - 441.6).abs() < 0.5);
+        assert!(left + width <= 480.0);
+        assert!(width - 32.0 > 400.0, "cari lebar penuh terbaca");
+        assert!((height + 28.0 - 500.0).abs() < 0.5);
+        // Sangat sempit/pendek: lantai wajar, tidak negatif.
+        let (width, height, _) = daily_panel_layout(egui::vec2(320.0, 300.0));
+        assert!((240.0..=320.0).contains(&width));
+        assert!(height >= 200.0);
     }
 
     #[test]

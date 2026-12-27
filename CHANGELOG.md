@@ -1,5 +1,77 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.4 — Mode Beku + tab tidur + mini player
+
+Disetujui pemilik 2026-12-27 termasuk mini player sekalian di
+milestone ini. Fitur harian (bookmark, history, download
+manager, find in page, zoom, profil privat) geser ke
+milestone 5 dan dicatat eksplisit di ROADMAP. Layout
+Pengaturan 3.1.4 disetujui pemilik ("okay sudah bagus").
+Ukur ulang 10 lagu yang sama masih pending.
+
+- **Mode Beku hybrid tiga keadaan**: Normal / Beku Ringan
+  (pemicu berjalan tapi pengguna di YukiSurf: tab latar beku,
+  tab aktif normal) / Beku Penuh (pemicu jadi jendela depan:
+  semua tab tanpa audio beku). Pemicu preset Valorant hanya
+  proses game `VALORANT-Win64-Shipping.exe` (bukan launcher
+  Riot), AutoCAD `acad.exe`, Revit `Revit.exe`; daftar bisa
+  diedit pengguna dengan validasi dan persisten. Deteksi
+  jendela depan + proses berjalan read-only, polling 1 detik.
+- **Pembekuan tab**: `TrySuspend` + target memori rendah,
+  ikon salju di tab beku, bangun satu-satu saat diklik,
+  alt-tab ke tab aktif, navigasi, atau audio — bukan
+  serentak. Kegagalan TrySuspend dicatat spesifik di log dan
+  dicoba lagi paling cepat 30 detik kemudian.
+- **Pengecualian musik web mana pun**: deteksi audio
+  sungguhan `IsDocumentPlayingAudio` (event + polling),
+  masa tenggang 60 detik setelah audio berhenti (bisa
+  diatur 0-300), tanda manual "jangan bekukan" per tab
+  (klik kanan tab atau kategori Mode Beku, persisten di
+  sesi). Tab audio/ditandai tidak pernah dibekukan.
+- **Prioritas**: Beku Penuh menurunkan shell ke Idle +
+  EcoQoS dan pohon proses WebView2 milik YukiSurf sendiri
+  ke Below Normal + EcoQoS (tab musik tidak Idle agar audio
+  tidak patah-patah); pulih Normal saat bangun dan saat
+  aplikasi ditutup. Hanya proses YukiSurf sendiri yang
+  diubah; proses Valorant/pemicu tidak disentuh sama sekali
+  (keamanan Vanguard). Setiap perubahan/kegagalan dicatat.
+- **Pekerjaan latar ditunda** selama Beku Penuh: pembaruan
+  otomatis daftar filter dan cek pembaruan aplikasi tidak
+  jalan sampai bangun. Unduhan yang sudah berjalan
+  dibiarkan selesai (batas WebView2, dinyatakan jujur).
+- **Kontrol**: tombol Mode Beku di toolbar (klik berputar
+  Otomatis/Paksa Beku/Paksa Bangun, status keadaan terlihat)
+  dan kategori Mode Beku baru di sidebar Pengaturan: toggle,
+  daftar pemicu edit, masa tenggang, tab tidur, status live
+  (keadaan, pemicu aktif, tab beku, tab musik, tombol media,
+  prioritas), log Mode Beku live salin/bersihkan. Layout
+  3.1.4 dipertahankan (tinggi penuh, napas kiri).
+- **Tab tidur umum**: tab latar tidak disentuh 15 menit
+  (bisa 5/15/30 menit/mati) dibekukan kecuali audio,
+  ditandai, atau aktif; bangun saat diklik.
+- **Mini player** di tab strip saat ada tab musik: judul
+  lagu/tab, prev/play-pause/next, klik judul melompat ke
+  tab musik. Kontrol lewat elemen media dan tombol halaman
+  yang dikenal (YouTube/YouTube Music/Spotify + label umum,
+  hanya dalam konteks media); tombol yang tidak terdeteksi
+  nonaktif dengan keterangan, tidak pura-pura bisa. Hasil
+  tiap aksi dicatat di log.
+- **Tombol media keyboard** (play/pause/next/prev)
+  mengendalikan tab musik hanya selama Mode Beku aktif,
+  lewat RegisterHotKey di thread sendiri; dilepas saat
+  bangun supaya kembali ke aplikasi lain. Bila tombol sudah
+  dipakai aplikasi lain, kegagalannya dicatat jujur.
+- Semua transisi keadaan, pembekuan/pembangunan tab,
+  perubahan prioritas, dan penundaan pekerjaan latar masuk
+  log diagnostik live dengan alasan. Pengaturan, sesi,
+  whitelist, dan toggle adblock tidak ter-reset; config lama
+  terbaca dengan bawaan Mode Beku menyala.
+- Batas verifikasi: logika keadaan/pengecualian/tab tidur/
+  pemicu/mini player teruji unit di Linux; TrySuspend,
+  deteksi audio, prioritas/EcoQoS, dan tombol media asli
+  hanya terkompilasi untuk Windows dan menunggu tes terukur
+  di laptop pemilik.
+
 ## v0.1.0-milestone.3.1.4 — Poles napas layout Pengaturan
 
 - **Hasil uji pemilik 3.1.3**: "bagus tapi bagian kiri terlalu

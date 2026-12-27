@@ -49,11 +49,27 @@ terlalu mepet" (log menunjukkan 3.1.3 sudah terbaru, adblock
 aktif 919.304 aturan/270 scriptlet); 3.1.4 memberi napas:
 padding halaman 24, sidebar 224, celah kolom 16, padding
 dalam kartu 20, kolom Umum/Pembaruan seimbang 45:55, dan
-daftar shortcut grid dua kolom.
+daftar shortcut grid dua kolom. Pemilik menyetujui layout
+3.1.4 ("okay sudah bagus", 2026-12-27).
+Milestone 4 — **Mode Beku + tab tidur + mini player**:
+hybrid Normal/Beku Ringan/Beku Penuh dengan pemicu Valorant
+(hanya proses game, bukan launcher), AutoCAD, dan Revit yang
+bisa diedit; tab tanpa audio dibekukan TrySuspend, musik web
+mana pun dikecualikan lewat deteksi audio + masa tenggang +
+tanda "jangan bekukan"; prioritas shell Idle dan WebView2
+Below Normal + EcoQoS saat Beku Penuh (hanya proses YukiSurf
+sendiri, proses game tidak disentuh); pekerjaan latar
+ditunda; tombol manual di toolbar; kategori Mode Beku di
+Pengaturan dengan status live dan log; tab tidur 15 menit;
+mini player di tab strip dan tombol media keyboard selama
+Mode Beku aktif. Menunggu konfirmasi terukur di laptop
+pemilik (CPU/RAM Task Manager, lagu tidak putus, alt-tab).
+Fitur harian (bookmark/history/download manager/find/zoom/
+profil privat) milestone 5.
 Iklan first-party tetap kucing-kucingan tanpa
 jaminan 100%.
-CNAME uncloaking ditunda (ongkos latensi/privasi DNS); Mode Beku
-tetap milestone 4. Lihat [ROADMAP.md](ROADMAP.md).
+CNAME uncloaking ditunda (ongkos latensi/privasi DNS).
+Lihat [ROADMAP.md](ROADMAP.md).
 
 ## Menjalankan
 

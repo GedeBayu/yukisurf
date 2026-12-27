@@ -182,24 +182,65 @@ dan ditutup sebelum pindah modul berikutnya; jangan melompat.
 - [x] Umum/Pembaruan seimbang 45:55; shortcut grid dua kolom
       kolom tombol terkunci; kalimat keterangan wrap normal
 - [x] Tinggi penuh 3.1.3 dipertahankan; sempit/pendek benar
-- [ ] Konfirmasi layout di laptop pemilik (Umum fullscreen +
-      kategori lain + jendela kecil, tidak ada yang mepet)
+- [x] Konfirmasi layout di laptop pemilik (2026-12-27):
+      "okay sudah bagus" (screenshot Umum + Pembaruan);
+      layout Pengaturan ditutup
 
-## Milestone 4 — Kebutuhan harian + tab tidur + Mode Beku
+## Milestone 4 — Mode Beku + tab tidur + mini player (selesai dibangun)
+
+Disetujui pemilik 2026-12-27 termasuk mini player sekalian di
+milestone ini (bukan 4.1). Fitur harian geser ke milestone 5.
+
+- [x] **Mode Beku hybrid** tiga keadaan: Normal / Beku Ringan
+      (pemicu berjalan, pengguna di YukiSurf: tab latar beku,
+      tab aktif normal) / Beku Penuh (pemicu jendela depan:
+      semua tab tanpa audio beku). Pemicu preset Valorant hanya
+      proses game `VALORANT-Win64-Shipping.exe` (bukan launcher
+      Riot), AutoCAD `acad.exe`, Revit `Revit.exe`; daftar bisa
+      diedit pengguna (validasi, persisten). Deteksi jendela
+      depan + proses berjalan read-only, polling 1 detik.
+- [x] Tab tanpa audio dibekukan `TrySuspend` + target memori
+      rendah; ikon salju di tab beku; bangun satu-satu saat
+      diklik/alt-tab/navigasi/audio, bukan serentak.
+- [x] Musik web mana pun dikecualikan: deteksi audio sungguhan
+      `IsDocumentPlayingAudio` (event + polling), masa tenggang
+      60 detik bisa diatur, tanda manual "jangan bekukan" per
+      tab (klik kanan tab / kategori Mode Beku, persisten di
+      sesi). Tab audio/ditandai tidak pernah dibekukan.
+- [x] Prioritas Beku Penuh: shell Idle + EcoQoS, pohon proses
+      WebView2 milik sendiri Below Normal + EcoQoS; pulih
+      Normal saat bangun. Hanya proses YukiSurf sendiri;
+      proses Valorant/pemicu tidak disentuh (Vanguard).
+- [x] Pekerjaan latar ditunda saat Beku Penuh (pembaruan
+      otomatis daftar filter + cek pembaruan aplikasi);
+      unduhan yang sudah berjalan dibiarkan selesai.
+- [x] Tombol manual toolbar (Otomatis/Paksa Beku/Paksa
+      Bangun) + status keadaan; kategori Mode Beku di sidebar
+      Pengaturan (toggle, pemicu, tenggang, tab tidur, status
+      live, log live salin/bersihkan).
+- [x] **Tab tidur umum**: tab latar tak disentuh 15 menit
+      (bisa 5/15/30/mati) dibekukan kecuali audio/ditandai/
+      aktif; bangun saat diklik.
+- [x] **Mini player** di tab strip saat ada tab musik: judul
+      lagu/tab, prev/play-pause/next, klik judul melompat ke
+      tab musik. Kontrol lewat elemen media/tombol halaman
+      yang dikenal; tombol yang tidak terdeteksi nonaktif
+      dengan keterangan jujur. Tombol media keyboard
+      (play/pause/next/prev) mengendalikan tab musik hanya
+      selama Mode Beku aktif (RegisterHotKey, dilepas saat
+      bangun; kegagalan dicatat di log).
+- [ ] Konfirmasi terukur di laptop pemilik: Task Manager
+      CPU/RAM sebelum-sesudah Valorant di depan, lagu tidak
+      putus, alt-tab, klik tab beku, mini player + tombol
+      media, AutoCAD/Revit, tab tidur.
+- [ ] Ukur ulang 10 lagu yang sama (YouTube Music/YouTube/
+      Spotify lawan Brave 2/10) — masih pending dari 3.1,
+      penutup modul adblock.
+
+## Milestone 5 — Kebutuhan harian (tertunda eksplisit dari 4)
 
 - [ ] Bookmark, history, download manager, find in page, zoom
 - [ ] Profil privat terpisah
-- [ ] Tab tidur otomatis (TrySuspend) hemat RAM
-- [ ] **Mode Beku hybrid**: pemicu preset Valorant, AutoCAD
-      (`acad.exe`), Revit (`Revit.exe`), daftar bisa diedit.
-      Penuh saat aplikasi pemicu jadi jendela depan (tab tanpa audio
-      dibekukan, prioritas Below Normal + EcoQoS, pekerjaan latar
-      ditunda); tab latar tetap beku saat pengguna di YukiSurf.
-      Musik dari web mana pun dikecualikan lewat deteksi audio
-      (IsDocumentPlayingAudio) + masa tenggang ~1 menit + tanda
-      manual "jangan bekukan"; mini player + tombol media keyboard.
-      Hanya prioritas YukiSurf yang diturunkan, proses game tidak
-      disentuh.
 
 ## Tertunda / belum dijadwalkan
 

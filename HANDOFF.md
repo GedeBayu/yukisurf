@@ -28,7 +28,8 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
 - `src/main.rs` — jendela eframe, ikon.
 - `src/app.rs` — shell egui: tab strip, toolbar, halaman tab baru,
   pengaturan (sejak 3.1.2 layout sidebar kategori Pilihan B
-  pilihan pemilik: Umum/Adblock/Izin situs/Pembaruan/Data, isi
+  pilihan pemilik: Umum/Adblock/Mode Beku (sejak milestone 4)/
+  Izin situs/Pembaruan/Data, isi
   lebar penuh, sempit jadi baris tombol atas; jangan kunci lagi
   kartu Pengaturan ke lebar tetap 520 — itu menyisakan separuh
   jendela kosong; sejak 3.1.3 sidebar + isi juga wajib mengisi
@@ -41,7 +42,9 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   halaman 24, sidebar 224, celah kolom 16, padding dalam
   kartu Pengaturan 20 lewat `settings_card()`, kolom
   Umum/Pembaruan 45:55, shortcut grid dua kolom; jangan
-  kembalikan angka mepet 16/196/12/16), panel log, shortcut sisi shell, sinkronisasi
+  kembalikan angka mepet 16/196/12/16; pemilik menyetujui
+  layout 3.1.4 2026-12-27 "okay sudah bagus" — jangan ubah
+  tanpa keluhan baru), panel log, shortcut sisi shell, sinkronisasi
   bounds/visibilitas controller. Panel egui (pengaturan/tab baru)
   menyembunyikan controller aktif untuk menghindari airspace;
   panel log mengecilkan bounds controller, bukan menyembunyikannya.
@@ -93,6 +96,20 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   array `Resource` adblock-rust dan tinggal divalidasi. Jangan
   membundel berkas hasil unduhan ini ke repo/rilis karena lisensi
   uBO GPL-3.0 dan Brave MPL-2.0.
+- `src/freeze.rs` — Mode Beku milestone 4. Logika murni
+  teruji Linux: keadaan Normal/Ringan/Penuh + manual
+  (Otomatis/Paksa Beku/Paksa Bangun), validasi/pencocokan
+  pemicu (launcher Riot tidak cocok preset game), keputusan
+  per tab (audio/tenggang/tanda tidak pernah beku, tab
+  tidur), parse info/kontrol media mini player. Lapisan
+  Windows: jendela depan + snapshot proses read-only,
+  prioritas shell Idle + EcoQoS dan pohon WebView2 milik
+  sendiri (keturunan shell bernama msedgewebview2.exe saja)
+  Below Normal + EcoQoS + pulih Normal, tombol media
+  RegisterHotKey di thread sendiri hanya selama Mode Beku
+  aktif. Non-Windows stub jujur. JANGAN sentuh proses
+  pemicu/game; jangan tampilkan controller tab beku di
+  sync_views (SetIsVisible(true) membangunkan TrySuspend).
 - `src/clipboard.rs` — clipboard native Windows (salin/baca
   `CF_UNICODETEXT`, pola FerraTune) + logika tempel murni
   (sanitasi baris baru, ganti seleksi, kursor di akhir tempelan)
@@ -135,7 +152,8 @@ Detail WebView2 yang penting:
   thread-local di `web.rs` karena hanya hidup di thread UI.
 - Unduhan dasar: `DownloadStarting` diarahkan ke folder Downloads
   pengguna (nama unik bila bentrok), dialog bawaan disembunyikan,
-  status dicatat di log. Download manager penuh milestone 4.
+  status dicatat di log. Download manager penuh milestone 5
+  (fitur harian geser dari 4 atas persetujuan pemilik).
 - Favicon lewat `ICoreWebView2_15::GetFavicon` (PNG) saat
   `FaviconChanged`; sebelum ada favicon, tab menampilkan inisial.
 
@@ -280,33 +298,81 @@ YouTube 4/10, YouTube Music 3/10 (dari 7/10), Spotify 3/10 (dari
 Music/GitHub/Discord web tidak boleh rusak: exception daftar
 dihormati, endpoint esensial diuji di uji live. CNAME uncloaking
 DITUNDA eksplisit (pemeriksaan DNS per request: latensi +
-privasi); Mode Beku milestone 4.
+privasi). Ukur ulang 10 lagu yang sama masih pending.
 
-## Mode Beku (milestone 4) — spesifikasi terkunci
+## Mode Beku (milestone 4 selesai dibangun; menunggu tes perangkat)
 
 Fitur khas pemilik: prioritas dan pemakaian YukiSurf jatuh ke titik
 terendah saat main Valorant (sambil dengar lagu) dan saat kerja
-AutoCAD/Revit.
+AutoCAD/Revit. Disetujui dibangun 2026-12-27 termasuk mini player
+sekalian; fitur harian (bookmark/history/download manager/find/
+zoom/profil privat) geser milestone 5, tercatat di ROADMAP.
 
-- Pemicu **hybrid**: penuh saat aplikasi pemicu jadi jendela depan;
-  tab latar tetap beku saat pengguna di YukiSurf (tab aktif normal).
-  Preset: Valorant, AutoCAD (`acad.exe`), Revit (`Revit.exe`);
-  daftar pemicu bisa diedit pengguna.
-- Tab tanpa audio dibekukan `TrySuspend` (timer/animasi berhenti,
-  CPU minimum, memori boleh dipakai ulang OS). Tab bangun satu-satu
-  saat diklik, bukan serentak.
-- Tab musik tetap hidup dari **web mana pun** (paling sering
-  YouTube, YouTube Music, Spotify web): pengecualian lewat deteksi
-  audio `IsDocumentPlayingAudio`, bukan kunci domain; masa tenggang
-  ~1 menit setelah audio berhenti; tanda manual "jangan bekukan".
-  Mini player di toolbar + tombol media keyboard tetap berfungsi.
-- Prioritas proses YukiSurf + WebView2 turun ke Below Normal +
-  EcoQoS (shell boleh Idle); tab musik tidak Idle agar audio tidak
-  patah-patah. Update filter/aplikasi dan unduhan ditunda, animasi
-  shell mati.
-- Hanya prioritas YukiSurf yang diubah; proses Valorant tidak
-  disentuh sama sekali (keputusan keamanan Vanguard pemilik, sama
-  seperti FerraTune).
+- Pemicu **hybrid** tiga keadaan: Normal / Beku Ringan (pemicu
+  berjalan, pengguna di YukiSurf: tab latar beku, tab aktif
+  normal) / Beku Penuh (pemicu jendela depan: semua tab tanpa
+  audio beku). Preset Valorant hanya proses game
+  `VALORANT-Win64-Shipping.exe` (bukan launcher Riot), AutoCAD
+  `acad.exe`, Revit `Revit.exe`; daftar bisa diedit pengguna
+  (validasi nama exe, persisten config `freeze_triggers`).
+  Deteksi jendela depan + snapshot proses read-only, polling
+  1 detik di tick shell (`freeze_tick` di app.rs; repaint
+  terjadwal 1 detik menjaga tick saat jendela di belakang game).
+- Tab tanpa audio dibekukan `TrySuspend` (ICoreWebView2_3) +
+  target memori rendah (ICoreWebView2_19), controller
+  disembunyikan dulu; ikon salju di tab; bangun satu-satu saat
+  diklik/alt-tab/navigasi/audio. Kegagalan dicatat spesifik,
+  percobaan ulang cooldown 30 detik. Tab hasil restore yang
+  belum pernah diaktifkan tidak punya controller dan tidak
+  perlu dibekukan (sudah malas).
+- Tab musik tetap hidup dari **web mana pun**: pengecualian
+  lewat `IsDocumentPlayingAudio` (ICoreWebView2_8, event +
+  polling tiap tick untuk tab berhalaman tidak beku), masa
+  tenggang bawaan 60 detik bisa diatur, tanda manual
+  "jangan bekukan" per tab (klik kanan tab/kategori Mode
+  Beku, persisten di session.json `no_freeze`).
+- Prioritas Beku Penuh: shell Idle + EcoQoS, pohon WebView2
+  milik sendiri Below Normal + EcoQoS (tab musik tidak Idle
+  agar audio tidak patah-patah); pulih Normal saat keluar
+  Beku Penuh dan saat aplikasi ditutup. Beku Ringan tidak
+  menurunkan prioritas (tab aktif normal). Hanya proses
+  YukiSurf sendiri; proses Valorant tidak disentuh sama
+  sekali (keputusan keamanan Vanguard pemilik, sama seperti
+  FerraTune). Perubahan/kegagalan per proses dicatat di log.
+- Pekerjaan latar ditunda selama Beku Penuh: pembaruan
+  otomatis daftar filter/scriptlet dan cek pembaruan aplikasi
+  (termasuk cek saat dibuka) menunggu bangun; cek manual
+  pengguna tetap boleh. Unduhan yang sudah berjalan
+  dibiarkan selesai — WebView2 tidak menyediakan jeda paksa
+  yang aman; batas ini dinyatakan di UI/docs.
+- Tombol manual toolbar berputar Otomatis/Paksa Beku/Paksa
+  Bangun. Paksa Beku berlaku juga bila toggle otomatis mati
+  (perintah eksplisit pengguna); Paksa Bangun juga mematikan
+  tab tidur. Kategori Mode Beku di sidebar Pengaturan:
+  toggle, pemicu edit, tenggang, tab tidur, status live,
+  log Mode Beku live salin/bersihkan.
+- **Tab tidur umum**: tab latar tak disentuh melewati batas
+  (bawaan 15 menit, bisa 5/15/30/mati) dibekukan kecuali
+  audio/ditandai/aktif; bangun saat diklik.
+- **Mini player** di tab strip saat ada tab musik (terdeteksi
+  audio atau info media): judul lagu (MediaSession) atau
+  judul tab, prev/play-pause/next, klik judul melompat ke
+  tab. Polling info 2 detik via ExecuteScript; kontrol
+  lewat elemen media/tombol halaman dikenal
+  (YouTube/YouTube Music/Spotify + label aria umum hanya
+  dalam konteks media, pencocokan kata utuh); tombol yang
+  tidak terdeteksi nonaktif + keterangan jujur; hasil aksi
+  dicatat. **Tombol media keyboard** RegisterHotKey
+  (play/pause/next/prev, MOD_NOREPEAT) hanya selama keadaan
+  Ringan/Penuh, dilepas saat Normal; kegagalan registrasi
+  (sudah dipakai aplikasi lain) dicatat. Batas: SMTC/
+  aplikasi lain mungkin juga menangani tombol yang sama;
+  perilaku saat Valorant fullscreen belum teruji.
+- Semua transisi/pembekuan/pembangunan/prioritas/penundaan
+  masuk log Mode Beku + log diagnostik dengan alasan; tidak
+  ada kegagalan diam-diam. Config lama terbaca (default
+  serde: Mode Beku menyala, 3 preset, tenggang 60, tidur
+  15); daftar pemicu kosong pilihan pengguna dihormati.
 
 ## Build & rilis
 
@@ -322,9 +388,13 @@ unduh manual hanya untuk memasang 1.1 pertama kali.
 
 Perilaku WebView2 (fokus, shortcut, resize/DPI, airspace panel,
 favicon, runtime LTSC, login persisten), self-replace/relaunch
-updater, dan adblock WebView2 asli (WebResourceRequested, injeksi
+updater, adblock WebView2 asli (WebResourceRequested, injeksi
 CSS/scriptlet document-created, timing sebelum player YouTube,
-SPA) **tidak bisa dites dari Linux** — hanya terkompilasi. Mesin
+SPA), dan Mode Beku asli (TrySuspend/Resume, deteksi audio,
+prioritas/EcoQoS pohon WebView2, RegisterHotKey media saat
+game fullscreen, mini player di YouTube/YouTube Music/Spotify
+sungguhan) **tidak bisa dites dari Linux** — hanya
+terkompilasi; logika murninya teruji unit. Mesin
 adblock dan perakitan scriptlet teruji di Linux dengan daftar serta
 sumber daya sungguhan; hasil anti-iklan YouTube tetap hanya terbukti
 di laptop pemilik. Setiap milestone wajib disertai

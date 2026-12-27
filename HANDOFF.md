@@ -317,7 +317,7 @@ dihormati, endpoint esensial diuji di uji live. CNAME uncloaking
 DITUNDA eksplisit (pemeriksaan DNS per request: latensi +
 privasi). Ukur ulang 10 lagu yang sama masih pending.
 
-## Mode Beku (milestone 4 selesai dibangun; menunggu tes perangkat)
+## Mode Beku (milestone 4; terbukti di log perangkat pemilik)
 
 Fitur khas pemilik: prioritas dan pemakaian YukiSurf jatuh ke titik
 terendah saat main Valorant (sambil dengar lagu) dan saat kerja
@@ -348,6 +348,28 @@ zoom/profil privat) geser milestone 5, tercatat di ROADMAP.
   tenggang bawaan 60 detik bisa diatur, tanda manual
   "jangan bekukan" per tab (klik kanan tab/kategori Mode
   Beku, persisten di session.json `no_freeze`).
+  **Debounce wajib (4.1.1)**: log pemilik 2026-12-27
+  membuktikan nilai mentah berosilasi di tab YouTube biasa
+  (pasangan berhenti/terdeteksi belasan kali, kadang detik
+  yang sama) dan dulu event+polling menulis state langsung
+  tanpa debounce sehingga tiap osilasi jadi log + reset
+  tenggang. Sekarang semua sumber masuk
+  `freeze::AudioDebounce` per tab lewat `set_tab_audio`:
+  mulai diakui segera, berhenti setelah "tidak audio"
+  stabil 3 detik (`AUDIO_STOP_STABLE_MS`), masa tenggang
+  dari awal senyap tak terputus, log hanya transisi stabil
+  (kedip diringkas hitungan), ikon/mini player ikut state
+  stabil. Polling wajib mengumpan SEMUA hasil bacaan (bukan
+  hanya yang beda dari state stabil) agar berhenti stabil
+  terkonfirmasi/dibatalkan. Jangan kembalikan penulisan
+  state audio langsung dari event/polling.
+- Bukti perangkat 2026-12-27 (log pemilik): Normal->Beku
+  Ringan pemicu VALORANT-Win64-Shipping.exe, tab latar beku
+  TrySuspend berhasil, tombol media 3 terdaftar,
+  Ringan->Penuh shell Idle+EcoQoS + WebView2 8/8 Below
+  Normal+EcoQoS, pekerjaan latar ditunda, Penuh->Ringan
+  prioritas pulih Normal 8/8. Belum dilaporkan: ukuran
+  CPU/RAM, mini player, launcher Riot tidak memicu.
 - Prioritas Beku Penuh: shell Idle + EcoQoS, pohon WebView2
   milik sendiri Below Normal + EcoQoS (tab musik tidak Idle
   agar audio tidak patah-patah); pulih Normal saat keluar
@@ -396,8 +418,11 @@ zoom/profil privat) geser milestone 5, tercatat di ROADMAP.
 Diminta pemilik 2026-12-27 ("bisakah bagian ini di hide?
 Agar lebih bersih tampilannya saat sedang di website"),
 pilihan: toolbar atas sembunyi otomatis, hover muncul.
-Milestone 4 sudah terbit sebelum 4.1 dibangun; tes Mode
-Beku terukur + ukur ulang 10 lagu masih pending.
+Milestone 4 sudah terbit sebelum 4.1 dibangun; toolbar
+terverifikasi sempurna di laptop pemilik 2026-12-27 ("bisa
+dan jalan sempurna", Ctrl+L/Ctrl+Shift+H bisa, tab baru/
+Pengaturan selalu tampil). Ukuran CPU/RAM Mode Beku +
+ukur ulang 10 lagu masih pending.
 
 - Toggle config `toolbar_auto_hide` **bawaan menyala**,
   termasuk config lama tanpa field ini (permintaan

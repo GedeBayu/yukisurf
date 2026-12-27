@@ -62,8 +62,13 @@ sendiri, proses game tidak disentuh); pekerjaan latar
 ditunda; tombol manual di toolbar; kategori Mode Beku di
 Pengaturan dengan status live dan log; tab tidur 15 menit;
 mini player di tab strip dan tombol media keyboard selama
-Mode Beku aktif. Menunggu konfirmasi terukur di laptop
-pemilik (CPU/RAM Task Manager, lagu tidak putus, alt-tab).
+Mode Beku aktif. Log pemilik 2026-12-27 membuktikan di
+perangkat: Normal->Beku Ringan pemicu proses game Valorant,
+tab latar beku TrySuspend berhasil, tombol media 3 terdaftar,
+Ringan->Penuh prioritas shell Idle+EcoQoS + WebView2 8/8
+Below Normal+EcoQoS, pekerjaan latar ditunda, Penuh->Ringan
+prioritas pulih Normal 8/8. Ukuran CPU/RAM, mini player, dan
+launcher Riot belum dilaporkan.
 Milestone 4.1 — **toolbar atas sembunyi otomatis** atas
 permintaan pemilik (tampilan lebih bersih saat di website):
 tab strip + address bar + mini player hilang dan website
@@ -74,7 +79,20 @@ config lama), bisa dimatikan di Pengaturan > Umum atau tombol
 Auto-sembunyi di toolbar; Ctrl+Shift+H mengunci toolbar tetap
 tampil. Halaman tab baru dan Pengaturan selalu menampilkan
 toolbar. Muncul/hilang instan tanpa animasi geser supaya
-bounds WebView2 tidak di-resize tiap frame.
+bounds WebView2 tidak di-resize tiap frame. Terverifikasi
+sempurna di laptop pemilik 2026-12-27 ("bisa dan jalan
+sempurna", Ctrl+L/Ctrl+Shift+H bisa, tab baru/Pengaturan
+selalu tampil).
+Milestone 4.1.1 — **redam kedip deteksi audio**: log pemilik
+menunjukkan IsDocumentPlayingAudio berosilasi di tab YouTube
+biasa (pasangan "audio berhenti"/"tab audio terdeteksi"
+belasan kali, kadang detik yang sama) karena event + polling
+menulis state tanpa debounce, tiap osilasi jadi log dan
+me-reset masa tenggang. Sekarang debounce asimetris per tab:
+audio mulai diakui segera, berhenti hanya setelah "tidak
+audio" stabil 3 detik; masa tenggang dihitung dari awal
+senyap yang tidak terputus; log hanya transisi stabil (kedip
+teredam diringkas hitungannya); mini player tidak berkedip.
 Fitur harian (bookmark/history/download manager/find/zoom/
 profil privat) milestone 5.
 Iklan first-party tetap kucing-kucingan tanpa

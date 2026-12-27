@@ -268,9 +268,37 @@ muncul". Milestone 4 sudah terbit sebelum ini.
       Tab beku Mode Beku tidak dibangunkan perubahan bounds
       toolbar; mini player berfungsi saat toolbar muncul,
       tombol media tetap jalan saat toolbar sembunyi.
-- [ ] Konfirmasi di laptop pemilik: hover tepi atas, Ctrl+L/
-      Ctrl+Shift+H dari halaman, drag title bar, jendela
-      sempit/pendek, mini player + Mode Beku tidak regresi.
+- [x] Konfirmasi di laptop pemilik (2026-12-27): toolbar
+      hilang sendiri "bisa dan jalan sempurna", hover tepi
+      atas muncul, Ctrl+L/Ctrl+Shift+H bisa, tab baru dan
+      Pengaturan selalu tampil.
+
+## Milestone 4.1.1 — Redam kedip deteksi audio (selesai dibangun)
+
+Dari log perangkat pemilik 2026-12-27: deteksi audio tab
+YouTube berosilasi (pasangan berhenti/terdeteksi belasan
+kali, kadang detik yang sama) karena event + polling
+IsDocumentPlayingAudio menulis state tanpa debounce. Di log
+yang sama Mode Beku terbukti: Ringan/Penuh, tab latar beku
+TrySuspend, tombol media 3 terdaftar, prioritas shell
+Idle+EcoQoS + WebView2 8/8 Below Normal+EcoQoS dan pulih
+Normal, pekerjaan latar ditunda.
+
+- [x] Debounce asimetris per tab (`freeze::AudioDebounce`):
+      mulai diakui segera, berhenti setelah "tidak audio"
+      stabil 3 detik; event + polling satu pintu; polling
+      mengumpan semua bacaan untuk konfirmasi/pembatalan.
+- [x] Masa tenggang dari awal senyap tak terputus, tidak
+      di-reset kedip; tab audio tidak pernah beku selama
+      audio + tenggang, berhenti nyata lewat tenggang
+      tetap boleh beku.
+- [x] Log hanya transisi stabil (kedip diringkas hitungan);
+      ikon tab + mini player mengikuti state stabil.
+- [ ] Konfirmasi di laptop pemilik: video YouTube beberapa
+      menit log audio tidak spam; pause >60 detik saat
+      Valorant jalan tab boleh beku; play lagi dikecualikan.
+      Ukuran CPU/RAM Mode Beku, mini player, launcher Riot,
+      dan ukur ulang 10 lagu masih pending.
 
 ## Milestone 5 — Kebutuhan harian (tertunda eksplisit dari 4)
 

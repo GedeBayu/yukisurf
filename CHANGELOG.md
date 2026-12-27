@@ -1,5 +1,47 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.4.1.1 — Redam kedip deteksi audio Mode Beku
+
+Dari log perangkat pemilik 2026-12-27 (tab YouTube video
+biasa): pasangan "Audio berhenti ... masa tenggang 60 detik"
+lalu "Tab audio terdeteksi ... dikecualikan" berulang
+belasan kali, kadang pada detik yang sama, sebelum dan selama
+Mode Beku. Toolbar sembunyi 4.1 terverifikasi sempurna oleh
+pemilik ("bisa dan jalan sempurna"). Mode Beku terbukti di log
+yang sama: Normal->Beku Ringan pemicu
+VALORANT-Win64-Shipping.exe, tab latar beku (TrySuspend
+berhasil), tombol media 3 terdaftar, Ringan->Penuh prioritas
+shell Idle+EcoQoS + WebView2 8/8 Below Normal+EcoQoS,
+pekerjaan latar ditunda, Penuh->Ringan prioritas pulih
+Normal 8/8. Ukuran CPU/RAM, mini player, dan launcher Riot
+belum dilaporkan; ukur ulang 10 lagu pending; fitur harian
+tetap milestone 5.
+
+- **Akar penyebab**: event IsDocumentPlayingAudioChanged dan
+  polling shell tiap detik sama-sama menulis state audio tab
+  langsung tanpa debounce, jadi osilasi nilai mentah
+  WebView2 (buffering/pause singkat) langsung jadi transisi,
+  dua baris log, dan reset masa tenggang.
+- **Debounce asimetris per tab** (`freeze::AudioDebounce`,
+  logika murni teruji): audio mulai diakui segera (tab yang
+  mungkin memutar audio tidak pernah dibekukan), berhenti
+  hanya diakui setelah nilai "tidak audio" stabil 3 detik
+  tanpa disela. Semua sumber (event + polling) masuk lewat
+  pintu yang sama; polling mengumpan semua hasil bacaan
+  supaya berhenti stabil terkonfirmasi/dibatalkan.
+- **Masa tenggang** dihitung dari awal senyap yang tidak
+  terputus, tidak di-reset kedip singkat. Tab audio tetap
+  tidak pernah dibekukan selama audio nyata + tenggang;
+  tab yang benar-benar berhenti melewati tenggang tetap
+  boleh beku.
+- **Log anti-spam**: hanya transisi stabil yang dicatat,
+  satu baris per transisi nyata; kedip yang diredam
+  diringkas sebagai hitungan pada baris berhenti stabil.
+  Ikon audio tab dan mini player mengikuti state stabil,
+  tidak berkedip hilang/muncul.
+- Navigasi ke dokumen baru tetap me-reset keadaan audio dan
+  memulai masa tenggang seperti sebelumnya.
+
 ## v0.1.0-milestone.4.1 — Toolbar sembunyi otomatis
 
 Diminta pemilik 2026-12-27 supaya tampilan lebih bersih saat

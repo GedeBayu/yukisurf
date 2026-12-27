@@ -51,6 +51,19 @@ pub struct Config {
     pub block_third_party_cookies: bool,
     /// Buang parameter pelacak URL (utm_*, fbclid, gclid, ...).
     pub strip_tracking_params: bool,
+    /// Mode Beku otomatis (milestone 4; config lama terbaca
+    /// menyala dengan pemicu bawaan Valorant/AutoCAD/Revit).
+    pub freeze_enabled: bool,
+    /// Nama exe aplikasi pemicu Mode Beku, bisa diedit pengguna.
+    /// Daftar kosong yang disimpan pengguna dihormati (tidak
+    /// diisi ulang bawaan).
+    pub freeze_triggers: Vec<String>,
+    /// Masa tenggang detik setelah audio berhenti sebelum tab
+    /// boleh dibekukan (jeda antar lagu).
+    pub freeze_grace_secs: u64,
+    /// Tab tidur: menit tab latar tidak disentuh sebelum
+    /// dibekukan; 0 = tab tidur mati.
+    pub tab_sleep_minutes: u64,
 }
 
 /// Satu aturan kustom pengguna dengan keadaan aktif/nonaktif.
@@ -102,6 +115,13 @@ impl Default for Config {
             tracking_prevention_strict: true,
             block_third_party_cookies: false,
             strip_tracking_params: true,
+            freeze_enabled: true,
+            freeze_triggers: crate::freeze::DEFAULT_TRIGGERS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            freeze_grace_secs: 60,
+            tab_sleep_minutes: 15,
         }
     }
 }
@@ -111,6 +131,9 @@ impl Default for Config {
 pub struct SessionTab {
     pub url: String,
     pub title: String,
+    /// Tanda "jangan bekukan" Mode Beku per tab (milestone 4;
+    /// sesi lama tanpa field ini terbaca tidak ditandai).
+    pub no_freeze: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -380,6 +403,39 @@ mod tests {
         assert!(loaded.adblock_enabled);
         assert!(loaded.adblock_whitelist.is_empty());
         assert!(!loaded.blocked_log_open);
+        // Config sebelum milestone 4: Mode Beku menyala dengan
+        // pemicu bawaan, tenggang 60 detik, tab tidur 15 menit.
+        assert!(loaded.freeze_enabled);
+        assert_eq!(loaded.freeze_triggers.len(), 3);
+        assert!(loaded
+            .freeze_triggers
+            .iter()
+            .any(|t| t == "VALORANT-Win64-Shipping.exe"));
+        assert_eq!(loaded.freeze_grace_secs, 60);
+        assert_eq!(loaded.tab_sleep_minutes, 15);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn freeze_config_roundtrip_empty_triggers_preserved() {
+        // Daftar pemicu kosong pilihan pengguna tidak boleh
+        // diisi ulang bawaan saat dimuat lagi.
+        let dir = temp_dir("config-freeze");
+        let path = dir.join("config.json");
+        let config = Config {
+            freeze_enabled: false,
+            freeze_triggers: Vec::new(),
+            freeze_grace_secs: 0,
+            tab_sleep_minutes: 0,
+            ..Config::default()
+        };
+        save_json(&path, &config).unwrap();
+        let (loaded, notes): (Config, _) = load_json(&path);
+        assert!(notes.is_empty());
+        assert!(!loaded.freeze_enabled);
+        assert!(loaded.freeze_triggers.is_empty());
+        assert_eq!(loaded.freeze_grace_secs, 0);
+        assert_eq!(loaded.tab_sleep_minutes, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -392,10 +448,12 @@ mod tests {
                 SessionTab {
                     url: "https://youtube.com".into(),
                     title: "YouTube".into(),
+                    no_freeze: true,
                 },
                 SessionTab {
                     url: String::new(),
                     title: "Tab baru".into(),
+                    no_freeze: false,
                 },
             ],
             active: 1,
@@ -405,6 +463,8 @@ mod tests {
         assert!(notes.is_empty());
         assert_eq!(loaded.tabs.len(), 2);
         assert_eq!(loaded.tabs[0].url, "https://youtube.com");
+        assert!(loaded.tabs[0].no_freeze);
+        assert!(!loaded.tabs[1].no_freeze);
         assert_eq!(loaded.active, 1);
         let _ = fs::remove_dir_all(&dir);
     }

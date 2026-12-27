@@ -91,6 +91,30 @@ pub enum WebEvent {
         kind: String,
     },
     Shortcut(Shortcut),
+    /// Keadaan audio dokumen berubah (Mode Beku: tab audio tidak
+    /// pernah dibekukan, dari web mana pun).
+    AudioChanged {
+        id: u64,
+        playing: bool,
+    },
+    /// Hasil TrySuspend asinkron. Gagal dicatat spesifik di shell,
+    /// tidak diam-diam.
+    SuspendResult {
+        id: u64,
+        success: bool,
+        error: Option<String>,
+    },
+    /// Hasil mentah polling media mini player (JSON dari halaman).
+    MediaInfo {
+        id: u64,
+        raw: Result<String, String>,
+    },
+    /// Hasil mentah aksi kontrol media mini player.
+    MediaControl {
+        id: u64,
+        action: crate::freeze::MediaAction,
+        raw: Result<String, String>,
+    },
     /// Satu request diblokir adblock (untuk penghitung + log).
     Blocked {
         id: u64,
@@ -203,6 +227,38 @@ impl TabView {
     pub fn picker_cleanup(&self, restore: bool) {
         self.inner.picker_cleanup(restore)
     }
+    /// Bekukan tab (TrySuspend). Controller harus tidak terlihat
+    /// dulu; pemanggil menyembunyikannya. Hasil datang sebagai
+    /// WebEvent::SuspendResult.
+    pub fn try_suspend(&self, tx: &EventTx, ctx: &egui::Context) {
+        self.inner.try_suspend(tx, ctx)
+    }
+    /// Bangunkan tab beku.
+    pub fn resume(&self) -> Result<(), String> {
+        self.inner.resume()
+    }
+    /// Apakah dokumen sedang memutar audio (deteksi sungguhan
+    /// WebView2, bukan tebakan domain).
+    pub fn is_playing_audio(&self) -> Result<bool, String> {
+        self.inner.is_playing_audio()
+    }
+    /// Target pemakaian memori rendah untuk tab beku/latar.
+    pub fn set_memory_low(&self, low: bool) -> Result<(), String> {
+        self.inner.set_memory_low(low)
+    }
+    /// Polling keadaan media untuk mini player.
+    pub fn poll_media(&self, tx: &EventTx, ctx: &egui::Context) {
+        self.inner.poll_media(tx, ctx)
+    }
+    /// Aksi mini player / tombol media keyboard di halaman.
+    pub fn media_control(
+        &self,
+        action: crate::freeze::MediaAction,
+        tx: &EventTx,
+        ctx: &egui::Context,
+    ) {
+        self.inner.media_control(action, tx, ctx)
+    }
 }
 
 #[cfg(not(windows))]
@@ -230,7 +286,8 @@ mod imp {
             Err("Mesin web hanya tersedia di Windows.".to_string())
         }
 
-        pub fn create_tab(&self, _id: u64, _url: &str) -> Result<TabView, String> {
+        pub fn create_tab(&self, id: u64, _url: &str) -> Result<TabView, String> {
+            let _ = id;
             Err("Mesin web hanya tersedia di Windows.".to_string())
         }
 
@@ -258,6 +315,43 @@ mod imp {
         pub fn focus(&self) {}
         pub fn start_picker(&self) {}
         pub fn picker_cleanup(&self, _restore: bool) {}
+        pub fn try_suspend(&self, tx: &EventTx, ctx: &egui::Context) {
+            let _ = tx.send(WebEvent::SuspendResult {
+                id: 0,
+                success: false,
+                error: Some("TrySuspend hanya tersedia di Windows".to_string()),
+            });
+            ctx.request_repaint();
+        }
+        pub fn resume(&self) -> Result<(), String> {
+            Err("Resume hanya tersedia di Windows".to_string())
+        }
+        pub fn is_playing_audio(&self) -> Result<bool, String> {
+            Err("deteksi audio hanya tersedia di Windows".to_string())
+        }
+        pub fn set_memory_low(&self, _low: bool) -> Result<(), String> {
+            Err("target memori hanya tersedia di Windows".to_string())
+        }
+        pub fn poll_media(&self, tx: &EventTx, ctx: &egui::Context) {
+            let _ = tx.send(WebEvent::MediaInfo {
+                id: 0,
+                raw: Err("mini player hanya tersedia di Windows".to_string()),
+            });
+            ctx.request_repaint();
+        }
+        pub fn media_control(
+            &self,
+            action: crate::freeze::MediaAction,
+            tx: &EventTx,
+            ctx: &egui::Context,
+        ) {
+            let _ = tx.send(WebEvent::MediaControl {
+                id: 0,
+                action,
+                raw: Err("mini player hanya tersedia di Windows".to_string()),
+            });
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -590,6 +684,167 @@ mod imp {
             };
             execute_script(&self.webview, script);
         }
+
+        /// TrySuspend (ICoreWebView2_3): timer/animasi berhenti,
+        /// CPU minimum, memori boleh dipakai ulang OS. Syarat
+        /// WebView2: controller tidak terlihat — pemanggil
+        /// menyembunyikannya dulu. Hasil asinkron dilaporkan
+        /// sebagai SuspendResult, termasuk kegagalannya.
+        pub fn try_suspend(&self, tx: &EventTx, ctx: &egui::Context) {
+            let id = self.id;
+            let fail = |tx: &EventTx, ctx: &egui::Context, error: String| {
+                emit(
+                    tx,
+                    ctx,
+                    WebEvent::SuspendResult {
+                        id,
+                        success: false,
+                        error: Some(error),
+                    },
+                );
+            };
+            let webview3 = match self.webview.cast::<ICoreWebView2_3>() {
+                Ok(webview3) => webview3,
+                Err(e) => {
+                    fail(
+                        tx,
+                        ctx,
+                        format!("TrySuspend tidak didukung runtime ini: {e}"),
+                    );
+                    return;
+                }
+            };
+            let (handler_tx, handler_ctx) = (tx.clone(), ctx.clone());
+            let handler = TrySuspendCompletedHandler::create(Box::new(
+                move |error_code, success| {
+                    let (success, error) = if error_code.is_err() {
+                        (false, Some(format!("TrySuspend gagal: {error_code:?}")))
+                    } else if success {
+                        (true, None)
+                    } else {
+                        (
+                            false,
+                            Some(
+                                "TrySuspend ditolak WebView2 (halaman mungkin masih terlihat atau memutar media)"
+                                    .to_string(),
+                            ),
+                        )
+                    };
+                    emit(
+                        &handler_tx,
+                        &handler_ctx,
+                        WebEvent::SuspendResult { id, success, error },
+                    );
+                    Ok(())
+                },
+            ));
+            if let Err(e) = unsafe { webview3.TrySuspend(&handler) } {
+                fail(tx, ctx, format!("TrySuspend gagal dimulai: {e}"));
+            }
+        }
+
+        pub fn resume(&self) -> std::result::Result<(), String> {
+            let webview3 = self
+                .webview
+                .cast::<ICoreWebView2_3>()
+                .map_err(|e| err_text("Resume tidak didukung runtime ini", e))?;
+            unsafe { webview3.Resume() }.map_err(|e| err_text("Resume tab beku gagal", e))
+        }
+
+        pub fn is_playing_audio(&self) -> std::result::Result<bool, String> {
+            let webview8 = self
+                .webview
+                .cast::<ICoreWebView2_8>()
+                .map_err(|e| err_text("deteksi audio tidak didukung runtime ini", e))?;
+            let mut playing = windows::core::BOOL::default();
+            unsafe { webview8.IsDocumentPlayingAudio(&mut playing) }
+                .map_err(|e| err_text("IsDocumentPlayingAudio gagal", e))?;
+            Ok(playing.as_bool())
+        }
+
+        /// MemoryUsageTargetLevel LOW untuk tab beku supaya OS
+        /// boleh mengambil memorinya; NORMAL saat bangun.
+        pub fn set_memory_low(&self, low: bool) -> std::result::Result<(), String> {
+            let webview19 = self
+                .webview
+                .cast::<ICoreWebView2_19>()
+                .map_err(|e| err_text("target memori tidak didukung runtime ini", e))?;
+            let level = if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            };
+            unsafe { webview19.SetMemoryUsageTargetLevel(level) }
+                .map_err(|e| err_text("mengatur target memori tab", e))
+        }
+
+        pub fn poll_media(&self, tx: &EventTx, ctx: &egui::Context) {
+            let id = self.id;
+            let (handler_tx, handler_ctx) = (tx.clone(), ctx.clone());
+            let script = wide(crate::freeze::media_poll_script());
+            let handler =
+                ExecuteScriptCompletedHandler::create(Box::new(move |error_code, result| {
+                    let raw = if error_code.is_err() {
+                        Err(format!("polling media gagal: {error_code:?}"))
+                    } else {
+                        Ok(result)
+                    };
+                    emit(&handler_tx, &handler_ctx, WebEvent::MediaInfo { id, raw });
+                    Ok(())
+                }));
+            if let Err(e) = unsafe {
+                self.webview
+                    .ExecuteScript(PCWSTR::from_raw(script.as_ptr()), &handler)
+            } {
+                emit(
+                    tx,
+                    ctx,
+                    WebEvent::MediaInfo {
+                        id,
+                        raw: Err(format!("polling media gagal dimulai: {e}")),
+                    },
+                );
+            }
+        }
+
+        pub fn media_control(
+            &self,
+            action: crate::freeze::MediaAction,
+            tx: &EventTx,
+            ctx: &egui::Context,
+        ) {
+            let id = self.id;
+            let (handler_tx, handler_ctx) = (tx.clone(), ctx.clone());
+            let script = wide(&crate::freeze::media_control_script(action));
+            let handler =
+                ExecuteScriptCompletedHandler::create(Box::new(move |error_code, result| {
+                    let raw = if error_code.is_err() {
+                        Err(format!("kontrol media gagal: {error_code:?}"))
+                    } else {
+                        Ok(result)
+                    };
+                    emit(
+                        &handler_tx,
+                        &handler_ctx,
+                        WebEvent::MediaControl { id, action, raw },
+                    );
+                    Ok(())
+                }));
+            if let Err(e) = unsafe {
+                self.webview
+                    .ExecuteScript(PCWSTR::from_raw(script.as_ptr()), &handler)
+            } {
+                emit(
+                    tx,
+                    ctx,
+                    WebEvent::MediaControl {
+                        id,
+                        action,
+                        raw: Err(format!("kontrol media gagal dimulai: {e}")),
+                    },
+                );
+            }
+        }
     }
 
     fn history_event(id: u64, webview: &ICoreWebView2) -> WebEvent {
@@ -770,6 +1025,55 @@ mod imp {
                         Ok(())
                     }));
                 let _ = webview.add_DocumentTitleChanged(&handler, &mut token);
+            }
+            // --- Audio dokumen (Mode Beku): tab yang memutar
+            // audio dari web mana pun tidak pernah dibekukan.
+            // Kegagalan memasang handler dicatat, bukan diam-diam;
+            // shell juga mempolling IsDocumentPlayingAudio. ---
+            match webview.cast::<ICoreWebView2_8>() {
+                Ok(webview8) => {
+                    let (error_tx, error_ctx) = (tx.clone(), ctx.clone());
+                    let (tx, ctx) = (tx.clone(), ctx.clone());
+                    let handler = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(
+                        move |sender, _| {
+                            if let Some(sender) = sender {
+                                if let Ok(sender8) = sender.cast::<ICoreWebView2_8>() {
+                                    let mut playing = windows::core::BOOL::default();
+                                    if sender8.IsDocumentPlayingAudio(&mut playing).is_ok() {
+                                        emit(
+                                            &tx,
+                                            &ctx,
+                                            WebEvent::AudioChanged {
+                                                id,
+                                                playing: playing.as_bool(),
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(())
+                        },
+                    ));
+                    if let Err(e) = webview8.add_IsDocumentPlayingAudioChanged(&handler, &mut token)
+                    {
+                        emit(
+                            &error_tx,
+                            &error_ctx,
+                            WebEvent::Log(format!(
+                                "Handler deteksi audio gagal dipasang untuk satu tab: {e}; polling audio tetap jalan."
+                            )),
+                        );
+                    }
+                }
+                Err(e) => {
+                    emit(
+                        tx,
+                        ctx,
+                        WebEvent::Log(format!(
+                            "Deteksi audio WebView2 tidak tersedia di runtime ini: {e}; tab tidak akan dibekukan atas dasar audio yang tidak terbaca."
+                        )),
+                    );
+                }
             }
             // --- Adblock: cegat semua request jaringan ---
             {

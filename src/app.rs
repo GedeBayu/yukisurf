@@ -13,6 +13,11 @@ use crate::adblock::{
     ListState, ListStatus, PrepareOptions, LISTS, SCRIPTLET_SOURCES,
 };
 use crate::address::{fallback_title, resolve_input, SearchEngine, NEW_TAB_URL};
+use crate::freeze::{
+    compute_state, decide_tab, foreground_info, normalize_trigger, parse_media_control_result,
+    parse_media_info, running_triggers, trigger_matches, FreezeReason, FreezeState, ManualOverride,
+    MediaAction, MediaInfo, MediaKeyEvent, MediaKeyGuard, TabDecision, TabFreezeInput,
+};
 use crate::store::{Config, CustomRule, Session, SessionTab, SitePermission, Store};
 use crate::theme;
 use crate::updater::{self, Release, UpdateEvent};
@@ -93,15 +98,17 @@ fn filter_table_columns(card_inner_width: f32) -> Option<(f32, f32, f32, f32)> {
 enum SettingsCategory {
     General,
     Adblock,
+    Freeze,
     Permissions,
     Update,
     Data,
 }
 
 impl SettingsCategory {
-    const ALL: [SettingsCategory; 5] = [
+    const ALL: [SettingsCategory; 6] = [
         SettingsCategory::General,
         SettingsCategory::Adblock,
+        SettingsCategory::Freeze,
         SettingsCategory::Permissions,
         SettingsCategory::Update,
         SettingsCategory::Data,
@@ -111,6 +118,7 @@ impl SettingsCategory {
         match self {
             SettingsCategory::General => "Umum",
             SettingsCategory::Adblock => "Adblock",
+            SettingsCategory::Freeze => "Mode Beku",
             SettingsCategory::Permissions => "Izin situs",
             SettingsCategory::Update => "Pembaruan",
             SettingsCategory::Data => "Data",
@@ -166,6 +174,18 @@ struct Tab {
     /// Scriptlet yang disuntik untuk dokumen saat ini (diagnostik
     /// panel perisai; reset tiap navigasi dokumen utama).
     scriptlet_names: Vec<String>,
+    // Mode Beku + tab tidur + mini player (milestone 4).
+    frozen: bool,
+    freeze_reason: Option<FreezeReason>,
+    suspend_pending: bool,
+    last_suspend_attempt: Option<Instant>,
+    pinned_no_freeze: bool,
+    playing_audio: bool,
+    audio_error_logged: bool,
+    last_audio_end: Option<Instant>,
+    last_active_at: Instant,
+    media: Option<MediaInfo>,
+    media_error_logged: bool,
 }
 
 impl Tab {
@@ -188,6 +208,17 @@ impl Tab {
             blocked_count: 0,
             blocked_logged: 0,
             scriptlet_names: Vec::new(),
+            frozen: false,
+            freeze_reason: None,
+            suspend_pending: false,
+            last_suspend_attempt: None,
+            pinned_no_freeze: false,
+            playing_audio: false,
+            audio_error_logged: false,
+            last_audio_end: None,
+            last_active_at: Instant::now(),
+            media: None,
+            media_error_logged: false,
         }
     }
 
@@ -257,6 +288,20 @@ pub struct YukiSurfApp {
     picker_pending: Option<(u64, String, String)>,
     permission_queue: Vec<PendingPermission>,
     last_filter_schedule_check: Instant,
+    // Mode Beku + tab tidur + mini player (milestone 4).
+    freeze_state: FreezeState,
+    freeze_manual: ManualOverride,
+    freeze_trigger_active: Option<String>,
+    freeze_log: Vec<String>,
+    last_freeze_tick: Instant,
+    media_tab_id: Option<u64>,
+    last_media_poll: Instant,
+    media_keys: Option<MediaKeyGuard>,
+    media_key_rx: Option<Receiver<MediaKeyEvent>>,
+    trigger_input: String,
+    trigger_error: Option<String>,
+    priority_applied: bool,
+    auto_update_pending: bool,
 }
 
 /// Permintaan izin situs yang menunggu jawaban pengguna.
@@ -341,6 +386,19 @@ impl YukiSurfApp {
             picker_pending: None,
             permission_queue: Vec::new(),
             last_filter_schedule_check: Instant::now(),
+            freeze_state: FreezeState::Normal,
+            freeze_manual: ManualOverride::Auto,
+            freeze_trigger_active: None,
+            freeze_log: Vec::new(),
+            last_freeze_tick: Instant::now() - Duration::from_secs(2),
+            media_tab_id: None,
+            last_media_poll: Instant::now() - Duration::from_secs(3),
+            media_keys: None,
+            media_key_rx: None,
+            trigger_input: String::new(),
+            trigger_error: None,
+            priority_applied: false,
+            auto_update_pending: false,
         };
         for note in notes.into_iter().chain(config_notes).chain(session_notes) {
             app.log_line(note);
@@ -357,8 +415,10 @@ impl YukiSurfApp {
             for tab in session.tabs {
                 let id = app.alloc_id();
                 // Controller dibuat malas saat tab pertama diaktifkan:
-                // hemat RAM dan siap untuk tab tidur / Mode Beku nanti.
-                app.tabs.push(Tab::new(id, tab.url, tab.title));
+                // hemat RAM dan siap untuk tab tidur / Mode Beku.
+                let mut restored = Tab::new(id, tab.url, tab.title);
+                restored.pinned_no_freeze = tab.no_freeze;
+                app.tabs.push(restored);
             }
             app.active = session.active.min(app.tabs.len() - 1);
             app.log_line(format!("Sesi dipulihkan: {} tab.", app.tabs.len()));
@@ -369,7 +429,10 @@ impl YukiSurfApp {
         }
         app.sync_address_text();
         if app.config.auto_update_check {
-            app.start_update_check(&cc.egui_ctx, true);
+            // Ditunda sampai tick Mode Beku pertama: bila YukiSurf
+            // dibuka saat pemicu di depan (Beku Penuh), cek update
+            // otomatis tidak jalan sampai bangun.
+            app.auto_update_pending = true;
         }
         // Daftar filter: unduh saat pertama jalan, sesudahnya dari
         // salinan lokal + cache mesin. Di worker thread.
@@ -396,6 +459,15 @@ impl YukiSurfApp {
         self.store.append_log(&line);
         push_capped(&mut self.log, line.clone(), 600);
         push_capped(&mut self.update_log, line, 300);
+    }
+
+    /// Baris log Mode Beku: tampil di kategori Mode Beku
+    /// sekaligus masuk log diagnostik utama dan berkas log.
+    fn freeze_log_line(&mut self, message: String) {
+        let line = format!("[{}] {}", crate::store::timestamp(), message);
+        self.store.append_log(&line);
+        push_capped(&mut self.log, line.clone(), 600);
+        push_capped(&mut self.freeze_log, line, 300);
     }
 
     /// Tombol "Salin log": jalur utama clipboard native Windows
@@ -608,6 +680,11 @@ impl YukiSurfApp {
     /// belakang. Mesin lama tetap jalan selama unduhan, jadi
     /// pemutaran tidak terganggu.
     fn maybe_auto_update_filters(&mut self, ctx: &egui::Context) {
+        if self.freeze_state == FreezeState::Full {
+            // Pekerjaan latar ditunda selama Beku Penuh (dicatat
+            // saat transisi masuk Beku Penuh).
+            return;
+        }
         if !self.config.filter_auto_update || self.filter_busy {
             return;
         }
@@ -669,6 +746,382 @@ impl YukiSurfApp {
         }
     }
 
+    // --- Mode Beku + tab tidur + mini player (milestone 4) ---
+
+    /// Catat perubahan keadaan audio satu tab. Tab audio jadi
+    /// tab musik mini player dan tidak pernah dibekukan; saat
+    /// audio berhenti masa tenggang mulai berjalan.
+    fn set_tab_audio(&mut self, index: usize, playing: bool) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        if tab.playing_audio == playing {
+            return;
+        }
+        tab.playing_audio = playing;
+        let title = tab.title.clone();
+        let id = tab.id;
+        if playing {
+            tab.last_audio_end = None;
+            self.media_tab_id = Some(id);
+            self.freeze_log_line(format!(
+                "Tab audio terdeteksi: \"{title}\" — dikecualikan dari pembekuan, mini player aktif."
+            ));
+        } else {
+            tab.last_audio_end = Some(Instant::now());
+            self.freeze_log_line(format!(
+                "Audio berhenti di \"{title}\"; masa tenggang {} detik sebelum boleh dibekukan.",
+                self.config.freeze_grace_secs
+            ));
+        }
+    }
+
+    /// Bekukan satu tab: sembunyikan controller dulu (syarat
+    /// TrySuspend), target memori rendah, lalu TrySuspend.
+    /// Hasil akhir datang sebagai SuspendResult dan dicatat.
+    fn freeze_tab(&mut self, index: usize, reason: FreezeReason, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        if tab.frozen || tab.suspend_pending || tab.view.is_none() {
+            return;
+        }
+        // Percobaan gagal tidak diulang tiap detik.
+        if let Some(attempt) = tab.last_suspend_attempt {
+            if attempt.elapsed() < Duration::from_secs(30) {
+                return;
+            }
+        }
+        let title = tab.title.clone();
+        tab.frozen = true;
+        tab.freeze_reason = Some(reason);
+        tab.suspend_pending = true;
+        tab.last_suspend_attempt = Some(Instant::now());
+        tab.last_visible = false;
+        let view = tab.view.as_ref().unwrap();
+        view.set_visible(false);
+        let memory_result = view.set_memory_low(true);
+        view.try_suspend(&self.tx, ctx);
+        if let Err(e) = memory_result {
+            self.freeze_log_line(format!(
+                "Target memori rendah gagal untuk tab \"{title}\": {e}"
+            ));
+        }
+        self.freeze_log_line(format!("Membekukan tab \"{title}\" ({}).", reason.label()));
+    }
+
+    /// Bangunkan satu tab beku dan catat alasannya.
+    fn resume_tab(&mut self, index: usize, why: &str) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        if !tab.frozen && !tab.suspend_pending {
+            return;
+        }
+        let title = tab.title.clone();
+        tab.frozen = false;
+        tab.freeze_reason = None;
+        tab.suspend_pending = false;
+        tab.last_suspend_attempt = None;
+        tab.last_active_at = Instant::now();
+        let mut errors = Vec::new();
+        if let Some(view) = tab.view.as_ref() {
+            if let Err(e) = view.resume() {
+                errors.push(format!("Tab \"{title}\" gagal dibangunkan: {e}"));
+            }
+            if let Err(e) = view.set_memory_low(false) {
+                errors.push(format!(
+                    "Target memori normal gagal untuk tab \"{title}\": {e}"
+                ));
+            }
+        }
+        for error in errors {
+            self.freeze_log_line(error);
+        }
+        self.freeze_log_line(format!("Tab \"{title}\" dibangunkan ({why})."));
+    }
+
+    /// Terapkan keputusan bekukan/bangun ke semua tab sesuai
+    /// keadaan saat ini. Tab bangun satu-satu lewat keputusan
+    /// ini (klik/alt-tab/audio), bukan serentak tanpa alasan.
+    fn apply_freeze_decisions(&mut self, ctx: &egui::Context) {
+        let sleep_after = if self.config.tab_sleep_minutes == 0 {
+            None
+        } else {
+            Some(self.config.tab_sleep_minutes.saturating_mul(60))
+        };
+        let mut to_freeze: Vec<(usize, FreezeReason)> = Vec::new();
+        let mut to_resume: Vec<(usize, FreezeReason)> = Vec::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let input = TabFreezeInput {
+                is_active: index == self.active,
+                has_page: tab.view.is_some() && !tab.is_new_tab(),
+                playing_audio: tab.playing_audio,
+                audio_stopped_secs_ago: tab.last_audio_end.map(|end| end.elapsed().as_secs()),
+                grace_secs: self.config.freeze_grace_secs,
+                pinned_no_freeze: tab.pinned_no_freeze,
+                idle_secs: tab.last_active_at.elapsed().as_secs(),
+                sleep_after_secs: sleep_after,
+            };
+            match decide_tab(self.freeze_state, self.freeze_manual, &input) {
+                TabDecision::Freeze(reason) => {
+                    if !tab.frozen {
+                        to_freeze.push((index, reason));
+                    }
+                }
+                TabDecision::Awake(reason) => {
+                    if tab.frozen {
+                        to_resume.push((index, reason));
+                    }
+                }
+            }
+        }
+        for (index, reason) in to_resume {
+            self.resume_tab(index, reason.label());
+        }
+        for (index, reason) in to_freeze {
+            self.freeze_tab(index, reason, ctx);
+        }
+    }
+
+    fn start_media_keys(&mut self, ctx: &egui::Context) {
+        if self.media_keys.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel::<MediaKeyEvent>();
+        match MediaKeyGuard::start(tx, ctx.clone()) {
+            Ok(guard) => {
+                self.media_keys = Some(guard);
+                self.media_key_rx = Some(rx);
+            }
+            Err(e) => {
+                self.freeze_log_line(format!(
+                    "Tombol media keyboard tidak bisa diaktifkan selama Mode Beku: {e}"
+                ));
+            }
+        }
+    }
+
+    fn stop_media_keys(&mut self) {
+        if self.media_keys.take().is_some() {
+            // Drop penjaga melepas RegisterHotKey dan menunggu
+            // thread-nya selesai: tombol kembali ke aplikasi lain.
+            self.media_key_rx = None;
+            self.freeze_log_line(
+                "Tombol media keyboard dilepas (Mode Beku tidak aktif).".to_string(),
+            );
+        }
+    }
+
+    /// Transisi keadaan Mode Beku: log, prioritas, tombol media,
+    /// penundaan pekerjaan latar.
+    fn transition_freeze_state(
+        &mut self,
+        new_state: FreezeState,
+        trigger: Option<String>,
+        ctx: &egui::Context,
+    ) {
+        let old_state = self.freeze_state;
+        self.freeze_trigger_active = trigger.clone();
+        if old_state == new_state {
+            return;
+        }
+        self.freeze_state = new_state;
+        let trigger_text = trigger
+            .as_deref()
+            .map(|t| format!(" Pemicu: {t}."))
+            .unwrap_or_default();
+        self.freeze_log_line(format!(
+            "Mode Beku: {} -> {}.{}",
+            old_state.label(),
+            new_state.label(),
+            trigger_text
+        ));
+        if new_state == FreezeState::Full {
+            for line in crate::freeze::apply_full_priority() {
+                self.freeze_log_line(line);
+            }
+            self.priority_applied = true;
+            self.freeze_log_line(
+                "Pekerjaan latar ditunda selama Beku Penuh: pembaruan otomatis daftar filter dan cek pembaruan aplikasi tidak jalan sampai bangun. Unduhan yang sudah berjalan dibiarkan selesai."
+                    .to_string(),
+            );
+        } else if old_state == FreezeState::Full && self.priority_applied {
+            for line in crate::freeze::restore_priority() {
+                self.freeze_log_line(line);
+            }
+            self.priority_applied = false;
+        }
+        if new_state.is_frozen_mode() {
+            self.start_media_keys(ctx);
+        } else {
+            self.stop_media_keys();
+        }
+    }
+
+    /// Aksi mini player / tombol media ke tab musik.
+    fn media_action(&mut self, action: MediaAction, ctx: &egui::Context, source: &str) {
+        let Some(media_id) = self.media_tab_id else {
+            self.freeze_log_line(format!(
+                "Aksi media {} dari {source} diabaikan: belum ada tab musik.",
+                action.label()
+            ));
+            return;
+        };
+        let Some(index) = self.tabs.iter().position(|t| t.id == media_id) else {
+            self.media_tab_id = None;
+            self.freeze_log_line(format!(
+                "Aksi media {} dari {source} diabaikan: tab musik sudah ditutup.",
+                action.label()
+            ));
+            return;
+        };
+        let title = self.tabs[index].title.clone();
+        if self.tabs[index].frozen {
+            self.resume_tab(index, "aksi media");
+        }
+        match self.tabs[index].view.as_ref() {
+            Some(view) => {
+                view.media_control(action, &self.tx, ctx);
+                self.freeze_log_line(format!(
+                    "Aksi media {} dari {source} dikirim ke tab musik \"{title}\".",
+                    action.label()
+                ));
+                self.last_media_poll = Instant::now() - Duration::from_secs(3);
+            }
+            None => {
+                self.freeze_log_line(format!(
+                    "Aksi media {} dari {source} gagal: tab musik \"{title}\" belum punya halaman web.",
+                    action.label()
+                ));
+            }
+        }
+    }
+
+    fn drain_media_key_events(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.media_key_rx.take() else {
+            return;
+        };
+        let mut actions = Vec::new();
+        let mut logs = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                MediaKeyEvent::Action(action) => actions.push(action),
+                MediaKeyEvent::Log(message) => logs.push(message),
+            }
+        }
+        self.media_key_rx = Some(rx);
+        for message in logs {
+            self.freeze_log_line(message);
+        }
+        for action in actions {
+            self.media_action(action, ctx, "tombol media keyboard");
+        }
+    }
+
+    /// Tick Mode Beku (1 detik): deteksi jendela depan + pemicu
+    /// berjalan (read-only), polling audio, keputusan tab, dan
+    /// polling mini player. Hemat: snapshot proses sekali per
+    /// detik, tanpa menyentuh proses pemicu sama sekali.
+    fn freeze_tick(&mut self, ctx: &egui::Context, force: bool) {
+        if !force && self.last_freeze_tick.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.last_freeze_tick = Instant::now();
+
+        // Tab aktif selalu segar untuk hitungan tab tidur.
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.last_active_at = Instant::now();
+        }
+
+        let (foreground_trigger, running) =
+            if self.config.freeze_enabled && self.freeze_manual == ManualOverride::Auto {
+                let foreground = foreground_info();
+                // Jendela depan YukiSurf sendiri tidak pernah
+                // pemicu: keadaan Ringan bila pemicu berjalan.
+                let foreground_trigger = if foreground.is_self {
+                    None
+                } else {
+                    foreground
+                        .exe_name
+                        .as_deref()
+                        .filter(|exe| trigger_matches(&self.config.freeze_triggers, exe))
+                        .map(|exe| exe.to_string())
+                };
+                let running = running_triggers(&self.config.freeze_triggers);
+                (foreground_trigger, running)
+            } else {
+                (None, Vec::new())
+            };
+        let new_state = compute_state(
+            self.config.freeze_enabled,
+            self.freeze_manual,
+            foreground_trigger.is_some(),
+            !running.is_empty(),
+        );
+        let trigger_label = foreground_trigger
+            .clone()
+            .or_else(|| running.first().cloned());
+        self.transition_freeze_state(new_state, trigger_label, ctx);
+
+        // Cek pembaruan otomatis yang tertunda sejak dibuka:
+        // jalan begitu tidak Beku Penuh.
+        if self.auto_update_pending && self.freeze_state != FreezeState::Full {
+            self.auto_update_pending = false;
+            self.start_update_check(ctx, true);
+        }
+
+        // Polling audio semua tab berhalaman (cadangan event
+        // IsDocumentPlayingAudioChanged). Kegagalan dicatat
+        // sekali per tab; tab yang audionya tidak terbaca tidak
+        // dibekukan atas dasar tebakan bila pernah audio.
+        let mut audio_changes: Vec<(usize, bool)> = Vec::new();
+        let mut audio_errors: Vec<String> = Vec::new();
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if tab.frozen || tab.view.is_none() || tab.is_new_tab() {
+                continue;
+            }
+            match tab.view.as_ref().unwrap().is_playing_audio() {
+                Ok(playing) => {
+                    if playing != tab.playing_audio {
+                        audio_changes.push((index, playing));
+                    }
+                }
+                Err(e) => {
+                    if !tab.audio_error_logged {
+                        tab.audio_error_logged = true;
+                        audio_errors.push(format!(
+                            "Deteksi audio gagal untuk tab \"{}\": {e}.",
+                            tab.title
+                        ));
+                    }
+                }
+            }
+        }
+        for message in audio_errors {
+            self.freeze_log_line(message);
+        }
+        for (index, playing) in audio_changes {
+            self.set_tab_audio(index, playing);
+        }
+
+        self.apply_freeze_decisions(ctx);
+
+        // Polling mini player tiap 2 detik untuk tab musik.
+        if self.last_media_poll.elapsed() >= Duration::from_secs(2) {
+            if let Some(media_id) = self.media_tab_id {
+                if let Some(tab) = self.tabs.iter().find(|t| t.id == media_id) {
+                    if !tab.frozen {
+                        if let Some(view) = tab.view.as_ref() {
+                            view.poll_media(&self.tx, ctx);
+                            self.last_media_poll = Instant::now();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn blocked_log_line(&mut self, source_host: &str, url: &str, kind: &str) {
         let short_url: String = if url.chars().count() > 160 {
             format!("{}…", url.chars().take(160).collect::<String>())
@@ -717,6 +1170,7 @@ impl YukiSurfApp {
                         t.url.clone()
                     },
                     title: t.title.clone(),
+                    no_freeze: t.pinned_no_freeze,
                 })
                 .collect(),
             active: self.active,
@@ -771,7 +1225,19 @@ impl YukiSurfApp {
         if index >= self.tabs.len() {
             return;
         }
+        // Tab yang ditinggalkan mulai menghitung tab tidur dari
+        // sekarang; tab tujuan dibangunkan bila beku (klik =
+        // bangun satu tab ini saja).
+        if self.active != index {
+            if let Some(previous) = self.tabs.get_mut(self.active) {
+                previous.last_active_at = Instant::now();
+            }
+        }
         self.active = index;
+        if self.tabs[index].frozen {
+            self.resume_tab(index, "diklik/dipilih");
+        }
+        self.tabs[index].last_active_at = Instant::now();
         self.panel = Panel::None;
         self.sync_address_text();
         self.mark_session_dirty();
@@ -806,6 +1272,9 @@ impl YukiSurfApp {
         if index >= self.tabs.len() {
             return;
         }
+        if self.media_tab_id == Some(self.tabs[index].id) {
+            self.media_tab_id = None;
+        }
         // Drop TabView menutup controller WebView2-nya.
         self.tabs.remove(index);
         if self.tabs.is_empty() {
@@ -838,6 +1307,9 @@ impl YukiSurfApp {
         } else {
             url
         };
+        if self.tabs[index].frozen {
+            self.resume_tab(index, "navigasi baru");
+        }
         if !self.ensure_view(index) {
             self.log_line(format!("Navigasi ditunda, mesin web belum siap: {url}"));
             return;
@@ -949,6 +1421,14 @@ impl YukiSurfApp {
                         tab.blocked_count = 0;
                         tab.blocked_logged = 0;
                         tab.scriptlet_names.clear();
+                        // Dokumen baru: keadaan media lama tidak
+                        // berlaku lagi untuk mini player.
+                        tab.media = None;
+                        tab.media_error_logged = false;
+                        if tab.playing_audio {
+                            tab.playing_audio = false;
+                            tab.last_audio_end = Some(Instant::now());
+                        }
                         if !url.is_empty() {
                             tab.url = url;
                         }
@@ -1088,6 +1568,87 @@ impl YukiSurfApp {
                             names.join(", ")
                         ));
                     }
+                }
+                WebEvent::AudioChanged { id, playing } => {
+                    if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+                        self.set_tab_audio(index, playing);
+                    }
+                }
+                WebEvent::SuspendResult { id, success, error } => {
+                    let mut message = None;
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        tab.suspend_pending = false;
+                        let title = tab.title.clone();
+                        if success {
+                            message = Some(format!("Tab \"{title}\" beku (TrySuspend berhasil)."));
+                        } else {
+                            tab.frozen = false;
+                            tab.freeze_reason = None;
+                            message = Some(format!(
+                                "Tab \"{title}\" gagal dibekukan: {}. Dicoba lagi paling cepat 30 detik lagi bila keadaan masih menuntut.",
+                                error.unwrap_or_else(|| "penyebab tidak diketahui".to_string())
+                            ));
+                        }
+                    }
+                    if let Some(message) = message {
+                        self.freeze_log_line(message);
+                    }
+                }
+                WebEvent::MediaInfo { id, raw } => {
+                    match raw.and_then(|text| parse_media_info(&text)) {
+                        Ok(info) => {
+                            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                                tab.media = Some(info);
+                                tab.media_error_logged = false;
+                            }
+                        }
+                        Err(e) => {
+                            let mut message = None;
+                            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                                if !tab.media_error_logged {
+                                    tab.media_error_logged = true;
+                                    message = Some(format!(
+                                        "Polling mini player gagal untuk tab \"{}\": {e}",
+                                        tab.title
+                                    ));
+                                }
+                            }
+                            if let Some(message) = message {
+                                self.freeze_log_line(message);
+                            }
+                        }
+                    }
+                }
+                WebEvent::MediaControl { id, action, raw } => {
+                    let title = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map(|t| t.title.clone())
+                        .unwrap_or_default();
+                    match raw.and_then(|text| parse_media_control_result(&text)) {
+                        Ok(result) if result.ok => {
+                            self.freeze_log_line(format!(
+                                "Aksi media {} berhasil di \"{title}\": {}.",
+                                action.label(),
+                                result.detail
+                            ));
+                        }
+                        Ok(result) => {
+                            self.freeze_log_line(format!(
+                                "Aksi media {} tidak berhasil di \"{title}\": {}.",
+                                action.label(),
+                                result.detail
+                            ));
+                        }
+                        Err(e) => {
+                            self.freeze_log_line(format!(
+                                "Aksi media {} gagal di \"{title}\": {e}",
+                                action.label()
+                            ));
+                        }
+                    }
+                    self.last_media_poll = Instant::now() - Duration::from_secs(3);
                 }
                 WebEvent::Log(message) => self.log_line(message),
             }
@@ -1275,11 +1836,22 @@ impl YukiSurfApp {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
             theme::snowflake(ui.painter(), rect.center(), 7.0, theme::ACCENT);
 
-            let tab_area = (ui.available_width() - 190.0).max(160.0);
+            // Mini player mengambil ruang kanan tab strip hanya
+            // saat ada tab musik.
+            let mini_visible = self.media_tab_id.is_some()
+                && self
+                    .tabs
+                    .iter()
+                    .any(|t| Some(t.id) == self.media_tab_id && t.media.is_some());
+            let reserved = if mini_visible { 560.0 } else { 190.0 };
+            let tab_area = (ui.available_width() - reserved).max(160.0);
             let count = self.tabs.len().max(1) as f32;
             let tab_width = (tab_area / count).clamp(110.0, 210.0);
             let mut activate: Option<usize> = None;
             let mut close: Option<usize> = None;
+            let mut pin_toggle: Option<usize> = None;
+            let mut media_jump: Option<usize> = None;
+            let mut media_action: Option<MediaAction> = None;
             egui::ScrollArea::horizontal()
                 .id_salt("tab-strip")
                 .max_width(tab_area)
@@ -1328,6 +1900,34 @@ impl YukiSurfApp {
                                                 .strong(),
                                         );
                                     }
+                                    // Indikator Mode Beku: salju =
+                                    // beku, segitiga = audio jalan,
+                                    // belah ketupat = jangan bekukan.
+                                    if tab.frozen {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(14.0, 14.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        theme::snowflake(
+                                            ui.painter(),
+                                            rect.center(),
+                                            6.0,
+                                            theme::ACCENT,
+                                        );
+                                    } else if tab.playing_audio {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(12.0, 14.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        draw_play(ui.painter(), rect, theme::ACCENT);
+                                    }
+                                    if tab.pinned_no_freeze {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(10.0, 14.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        draw_pin(ui.painter(), rect, theme::ACCENT);
+                                    }
                                     let title = if tab.title.is_empty() {
                                         "Tab baru".to_string()
                                     } else {
@@ -1347,6 +1947,34 @@ impl YukiSurfApp {
                                     if label.clicked() {
                                         activate = Some(index);
                                     }
+                                    let pinned = tab.pinned_no_freeze;
+                                    let status = if tab.frozen {
+                                        format!(
+                                            "Beku ({}) — klik untuk membangunkan. Klik kanan: tanda jangan bekukan.",
+                                            tab.freeze_reason
+                                                .map(|r| r.label())
+                                                .unwrap_or("Mode Beku")
+                                        )
+                                    } else if tab.playing_audio {
+                                        "Memutar audio — tidak dibekukan. Klik kanan: tanda jangan bekukan."
+                                            .to_string()
+                                    } else if pinned {
+                                        "Ditandai jangan bekukan. Klik kanan untuk melepas tanda."
+                                            .to_string()
+                                    } else {
+                                        "Klik kanan: tanda jangan bekukan.".to_string()
+                                    };
+                                    label.clone().on_hover_text(status);
+                                    label.context_menu(|ui| {
+                                        let mut value = pinned;
+                                        if ui
+                                            .checkbox(&mut value, "Jangan bekukan tab ini")
+                                            .changed()
+                                        {
+                                            pin_toggle = Some(index);
+                                            ui.close();
+                                        }
+                                    });
                                     if icon_button(ui, 16.0, true, "Tutup tab (Ctrl+W)", draw_x) {
                                         close = Some(index);
                                     }
@@ -1373,11 +2001,120 @@ impl YukiSurfApp {
                     self.config.log_open = !self.config.log_open;
                     self.save_config();
                 }
+                // Mini player (milestone 4): judul lagu/tab musik
+                // + prev/play-pause/next. Muncul hanya saat ada
+                // tab musik; klik judul melompat ke tabnya.
+                if mini_visible {
+                    if let Some(media_id) = self.media_tab_id {
+                        if let Some(index) =
+                            self.tabs.iter().position(|t| t.id == media_id)
+                        {
+                            let tab = &self.tabs[index];
+                            if let Some(media) = tab.media.clone() {
+                                let playing = media.playing || tab.playing_audio;
+                                let title = if media.title.is_empty() {
+                                    tab.title.clone()
+                                } else if media.artist.is_empty() {
+                                    media.title.clone()
+                                } else {
+                                    format!("{} — {}", media.title, media.artist)
+                                };
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(356.0, 28.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(14.0, 14.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        theme::snowflake(
+                                            ui.painter(),
+                                            rect.center(),
+                                            6.0,
+                                            theme::ACCENT,
+                                        );
+                                        let label = ui.add_sized(
+                                            [196.0, 22.0],
+                                            egui::Label::new(
+                                                egui::RichText::new(title)
+                                                    .small()
+                                                    .color(theme::TEXT),
+                                            )
+                                            .truncate()
+                                            .sense(egui::Sense::click()),
+                                        );
+                                        if label.clicked() {
+                                            media_jump = Some(index);
+                                        }
+                                        label.on_hover_text(
+                                            "Tab musik — klik untuk melompat ke tabnya",
+                                        );
+                                        if icon_button(
+                                            ui,
+                                            24.0,
+                                            media.can_previous,
+                                            if media.can_previous {
+                                                "Lagu sebelumnya"
+                                            } else {
+                                                "Situs ini tidak menyediakan tombol lagu sebelumnya yang terdeteksi"
+                                            },
+                                            draw_previous,
+                                        ) {
+                                            media_action = Some(MediaAction::Previous);
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            24.0,
+                                            true,
+                                            if playing { "Jeda" } else { "Putar" },
+                                            if playing { draw_pause } else { draw_play },
+                                        ) {
+                                            media_action = Some(MediaAction::PlayPause);
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            24.0,
+                                            media.can_next,
+                                            if media.can_next {
+                                                "Lagu berikutnya"
+                                            } else {
+                                                "Situs ini tidak menyediakan tombol lagu berikutnya yang terdeteksi"
+                                            },
+                                            draw_next,
+                                        ) {
+                                            media_action = Some(MediaAction::Next);
+                                        }
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
             });
+            if let Some(index) = pin_toggle {
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.pinned_no_freeze = !tab.pinned_no_freeze;
+                    let title = tab.title.clone();
+                    let pinned = tab.pinned_no_freeze;
+                    self.freeze_log_line(format!(
+                        "Tab \"{title}\" {} ditandai jangan bekukan.",
+                        if pinned { "sekarang" } else { "tidak lagi" }
+                    ));
+                    self.mark_session_dirty();
+                }
+                let ctx = ui.ctx().clone();
+                self.freeze_tick(&ctx, true);
+            }
             if let Some(index) = close {
                 self.close_tab(index);
+            } else if let Some(index) = media_jump {
+                self.activate(index, true);
             } else if let Some(index) = activate {
                 self.activate(index, true);
+            }
+            if let Some(action) = media_action {
+                let ctx = ui.ctx().clone();
+                self.media_action(action, &ctx, "mini player");
             }
         });
     }
@@ -1480,6 +2217,84 @@ impl YukiSurfApp {
                             .color(color),
                     );
                 }
+            }
+            // Tombol Mode Beku manual + status keadaan: klik
+            // berputar Otomatis -> Paksa Beku -> Paksa Bangun.
+            {
+                let frozen_mode = self.freeze_state.is_frozen_mode();
+                let label = match self.freeze_manual {
+                    ManualOverride::Auto => {
+                        if frozen_mode {
+                            self.freeze_state.label().to_string()
+                        } else {
+                            "Beku: Otomatis".to_string()
+                        }
+                    }
+                    ManualOverride::ForceFull => "Paksa Beku".to_string(),
+                    ManualOverride::ForceAwake => "Paksa Bangun".to_string(),
+                };
+                let tooltip = format!(
+                    "Mode Beku: {} ({}). Klik untuk ganti: Otomatis, Paksa Beku, Paksa Bangun.{}",
+                    self.freeze_state.label(),
+                    self.freeze_manual.label(),
+                    self.freeze_trigger_active
+                        .as_deref()
+                        .map(|t| format!(" Pemicu aktif: {t}."))
+                        .unwrap_or_default()
+                );
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(128.0, 28.0), egui::Sense::click());
+                let fill = if frozen_mode || response.hovered() {
+                    egui::Color32::from_rgba_unmultiplied(127, 212, 255, 45)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(127, 212, 255, 16)
+                };
+                ui.painter()
+                    .rect_filled(rect, egui::CornerRadius::same(8), fill);
+                ui.painter().rect_stroke(
+                    rect,
+                    egui::CornerRadius::same(8),
+                    egui::Stroke::new(
+                        1.0,
+                        if frozen_mode {
+                            theme::ACCENT
+                        } else {
+                            egui::Color32::from_rgba_unmultiplied(127, 212, 255, 45)
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                theme::snowflake(
+                    ui.painter(),
+                    egui::pos2(rect.left() + 14.0, rect.center().y),
+                    7.0,
+                    if frozen_mode {
+                        theme::ACCENT
+                    } else {
+                        theme::TEXT_DIM
+                    },
+                );
+                ui.painter().text(
+                    egui::pos2(rect.left() + 26.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(12.5),
+                    if frozen_mode {
+                        theme::ACCENT
+                    } else {
+                        theme::TEXT_DIM
+                    },
+                );
+                if response.clicked() {
+                    self.freeze_manual = self.freeze_manual.next();
+                    self.freeze_log_line(format!(
+                        "Mode Beku manual dipilih pengguna: {}.",
+                        self.freeze_manual.label()
+                    ));
+                    let ctx = ui.ctx().clone();
+                    self.freeze_tick(&ctx, true);
+                }
+                response.on_hover_text(tooltip);
             }
             let response = ui.add_sized(
                 [ui.available_width(), 28.0],
@@ -1816,7 +2631,7 @@ impl YukiSurfApp {
                     });
                 if ui
                     .add_sized(
-                        [(width - SETTINGS_CARD_PADDING * 2.0).max(120.0), 36.0],
+                        [(width - SETTINGS_CARD_PADDING * 2.0).max(120.0), 32.0],
                         button,
                     )
                     .clicked()
@@ -1824,26 +2639,36 @@ impl YukiSurfApp {
                     self.settings_category = category;
                 }
             }
-            // Ringkasan menempel di dasar sidebar setinggi penuh.
+            // Ringkasan ringkas menempel di dasar sidebar
+            // setinggi penuh (6 kategori sekarang, jendela pendek
+            // tidak boleh meluber).
             let remaining = ui.available_height();
-            ui.add_space((remaining - 108.0).max(14.0));
+            ui.add_space((remaining - 92.0).max(10.0));
             ui.separator();
-            ui.label(egui::RichText::new("Adblock").strong().small());
             ui.add(
-                egui::Label::new(egui::RichText::new(status).small().color(theme::TEXT_DIM)).wrap(),
-            );
-            ui.label(
-                egui::RichText::new(format!("{blocked} diblokir sesi ini"))
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "Adblock: {status} · {blocked} diblokir{}",
+                        if scriptlets > 0 {
+                            format!(" · scriptlet {scriptlets}")
+                        } else {
+                            String::new()
+                        }
+                    ))
                     .small()
                     .color(theme::TEXT_DIM),
+                )
+                .wrap(),
             );
-            if scriptlets > 0 {
-                ui.label(
-                    egui::RichText::new(format!("Scriptlet {scriptlets} sumber daya"))
-                        .small()
-                        .color(theme::TEXT_DIM),
-                );
-            }
+            ui.label(
+                egui::RichText::new(format!(
+                    "Mode Beku: {} · {} tab beku",
+                    self.freeze_state.label(),
+                    self.tabs.iter().filter(|t| t.frozen).count()
+                ))
+                .small()
+                .color(theme::TEXT_DIM),
+            );
         });
     }
 
@@ -1891,9 +2716,384 @@ impl YukiSurfApp {
                         self.adblock_section(ui, content_width, height);
                     });
             }
+            SettingsCategory::Freeze => self.freeze_section(ui, content_width, height),
             SettingsCategory::Permissions => self.permissions_section(ui, content_width, height),
             SettingsCategory::Update => self.update_section(ui, content_width, height),
             SettingsCategory::Data => self.data_section(ui, content_width, height),
+        }
+    }
+
+    /// Kategori Mode Beku: dua kolom setinggi penuh — kiri
+    /// kontrol + status live + daftar pemicu, kanan log Mode
+    /// Beku mengembang. Sempit: bertumpuk dengan scroll.
+    fn freeze_section(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
+        match split_columns(width, 0.45, 300.0) {
+            Some((left, right)) => {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left, height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.freeze_controls_card(ui, left, height),
+                    );
+                    ui.add_space(SETTINGS_GAP);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(right, height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.freeze_log_card(ui, right, height),
+                    );
+                });
+            }
+            None => {
+                if height < 560.0 {
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings-freeze-scroll")
+                        .auto_shrink([false, false])
+                        .max_height(height)
+                        .show(ui, |ui| {
+                            ui.set_width(width);
+                            self.freeze_controls_card(ui, width, 520.0);
+                            ui.add_space(SETTINGS_GAP);
+                            self.freeze_log_card(ui, width, 260.0);
+                        });
+                } else {
+                    let controls_height = (height * 0.58).max(320.0);
+                    self.freeze_controls_card(ui, width, controls_height);
+                    ui.add_space(SETTINGS_GAP);
+                    let log_height = (height - SETTINGS_GAP - controls_height).max(160.0);
+                    self.freeze_log_card(ui, width, log_height);
+                }
+            }
+        }
+    }
+
+    fn freeze_controls_card(&mut self, ui: &mut egui::Ui, card_width: f32, height: f32) {
+        let frozen_count = self.tabs.iter().filter(|t| t.frozen).count();
+        let music_title = self
+            .media_tab_id
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .map(|t| {
+                t.media
+                    .as_ref()
+                    .map(|m| m.title.clone())
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| t.title.clone())
+            });
+        let mut changed = false;
+        let mut manual_changed = false;
+        let mut remove_trigger: Option<usize> = None;
+        let mut add_trigger = false;
+        let mut pin_changed = false;
+        settings_card().show(ui, |ui| {
+            ui.set_width((card_width - SETTINGS_CARD_PADDING * 2.0).max(200.0));
+            ui.set_min_height((height - SETTINGS_CARD_PADDING * 2.0).max(120.0));
+            egui::ScrollArea::vertical()
+                .id_salt("freeze-controls-scroll")
+                .auto_shrink([false, false])
+                .max_height((height - SETTINGS_CARD_PADDING * 2.0).max(120.0))
+                .show(ui, |ui| {
+            ui.label(egui::RichText::new("Mode Beku").strong());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Saat Valorant/AutoCAD/Revit jadi jendela depan, tab tanpa audio dibekukan dan prioritas YukiSurf diturunkan serendah mungkin; musik dari web mana pun tetap jalan. Hanya prioritas YukiSurf sendiri yang diubah — proses game tidak disentuh.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                )
+                .wrap(),
+            );
+            ui.add_space(6.0);
+            // Status live.
+            ui.label(
+                egui::RichText::new(format!(
+                    "Keadaan: {} ({})",
+                    self.freeze_state.label(),
+                    self.freeze_manual.label()
+                ))
+                .small()
+                .strong()
+                .color(theme::ACCENT),
+            );
+            ui.label(
+                egui::RichText::new(format!(
+                    "Pemicu aktif: {} · Tab beku: {}/{} · Tab musik: {}",
+                    self.freeze_trigger_active.as_deref().unwrap_or("tidak ada"),
+                    frozen_count,
+                    self.tabs.len(),
+                    music_title.as_deref().unwrap_or("tidak ada")
+                ))
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+            ui.label(
+                egui::RichText::new(format!(
+                    "Tombol media keyboard: {} · Prioritas diturunkan: {}",
+                    if self.media_keys.is_some() {
+                        "aktif selama Mode Beku"
+                    } else {
+                        "tidak aktif"
+                    },
+                    if self.priority_applied { "ya" } else { "tidak" }
+                ))
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+            ui.add_space(8.0);
+            if ui
+                .checkbox(
+                    &mut self.config.freeze_enabled,
+                    "Mode Beku otomatis saat aplikasi pemicu berjalan",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Manual:").small().color(theme::TEXT_DIM));
+                for manual in [
+                    ManualOverride::Auto,
+                    ManualOverride::ForceFull,
+                    ManualOverride::ForceAwake,
+                ] {
+                    if ui
+                        .selectable_label(self.freeze_manual == manual, manual.label())
+                        .clicked()
+                        && self.freeze_manual != manual
+                    {
+                        self.freeze_manual = manual;
+                        manual_changed = true;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Masa tenggang audio (detik):")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+                if ui
+                    .add(
+                        egui::Slider::new(&mut self.config.freeze_grace_secs, 0..=300)
+                            .suffix(" dtk"),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Tab tidur:").small().color(theme::TEXT_DIM));
+                for (minutes, label) in [
+                    (5u64, "5 menit"),
+                    (15, "15 menit"),
+                    (30, "30 menit"),
+                    (0, "Mati"),
+                ] {
+                    if ui
+                        .selectable_label(self.config.tab_sleep_minutes == minutes, label)
+                        .clicked()
+                        && self.config.tab_sleep_minutes != minutes
+                    {
+                        self.config.tab_sleep_minutes = minutes;
+                        changed = true;
+                    }
+                }
+            });
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                if ui
+                    .checkbox(
+                        &mut tab.pinned_no_freeze,
+                        "Jangan bekukan tab aktif ini",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                    pin_changed = true;
+                }
+            }
+            ui.add_space(8.0);
+            ui.separator();
+            ui.label(egui::RichText::new("Aplikasi pemicu").strong().small());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Nama exe saja. Bawaan: VALORANT-Win64-Shipping.exe (proses game, bukan launcher Riot), acad.exe, Revit.exe.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                )
+                .wrap(),
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("freeze-trigger-list")
+                .auto_shrink([false, true])
+                .max_height(132.0)
+                .show(ui, |ui| {
+                    if self.config.freeze_triggers.is_empty() {
+                        ui.label(
+                            egui::RichText::new(
+                                "Tidak ada pemicu: Mode Beku otomatis tidak akan aktif.",
+                            )
+                            .small()
+                            .color(theme::WARN),
+                        );
+                    }
+                    for (index, trigger) in self.config.freeze_triggers.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [(ui.available_width() - 76.0).max(120.0), 22.0],
+                                egui::Label::new(
+                                    egui::RichText::new(trigger).monospace().small(),
+                                )
+                                .truncate(),
+                            );
+                            if ui.button("Hapus").clicked() {
+                                remove_trigger = Some(index);
+                            }
+                        });
+                    }
+                });
+            ui.horizontal(|ui| {
+                let response = ui.add_sized(
+                    [(ui.available_width() - 92.0).max(140.0), 28.0],
+                    egui::TextEdit::singleline(&mut self.trigger_input)
+                        .hint_text("nama.exe"),
+                );
+                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    add_trigger = true;
+                }
+                if ui.button("Tambah").clicked() {
+                    add_trigger = true;
+                }
+            });
+            if let Some(error) = &self.trigger_error {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(error).small().color(theme::WARN))
+                        .wrap(),
+                );
+            }
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Unduhan yang sudah berjalan dibiarkan selesai selama Beku Penuh; yang ditunda hanya pembaruan otomatis daftar filter dan cek pembaruan aplikasi.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                )
+                .wrap(),
+            );
+                });
+        });
+        if let Some(index) = remove_trigger {
+            if index < self.config.freeze_triggers.len() {
+                let removed = self.config.freeze_triggers.remove(index);
+                self.freeze_log_line(format!("Pemicu Mode Beku dihapus: {removed}"));
+                changed = true;
+            }
+        }
+        if add_trigger {
+            match normalize_trigger(&self.trigger_input) {
+                Ok(name) => {
+                    if self
+                        .config
+                        .freeze_triggers
+                        .iter()
+                        .any(|t| t.eq_ignore_ascii_case(&name))
+                    {
+                        self.trigger_error = Some(format!("{name} sudah ada di daftar pemicu."));
+                        self.freeze_log_line(format!(
+                            "Pemicu Mode Beku ditolak: {name} sudah ada di daftar."
+                        ));
+                    } else {
+                        self.config.freeze_triggers.push(name.clone());
+                        self.trigger_input.clear();
+                        self.trigger_error = None;
+                        self.freeze_log_line(format!("Pemicu Mode Beku ditambah: {name}"));
+                        changed = true;
+                    }
+                }
+                Err(reason) => {
+                    self.trigger_error = Some(reason.clone());
+                    self.freeze_log_line(format!("Pemicu Mode Beku ditolak: {reason}"));
+                }
+            }
+        }
+        if pin_changed {
+            self.mark_session_dirty();
+        }
+        if manual_changed {
+            self.freeze_log_line(format!(
+                "Mode Beku manual dipilih pengguna: {}.",
+                self.freeze_manual.label()
+            ));
+        }
+        if changed {
+            self.save_config();
+            self.freeze_log_line("Pengaturan Mode Beku disimpan.".to_string());
+        }
+        if changed || manual_changed {
+            let ctx = ui.ctx().clone();
+            self.freeze_tick(&ctx, true);
+        }
+    }
+
+    fn freeze_log_card(&mut self, ui: &mut egui::Ui, card_width: f32, height: f32) {
+        let mut copy_log = false;
+        settings_card().show(ui, |ui| {
+            ui.set_width((card_width - SETTINGS_CARD_PADDING * 2.0).max(200.0));
+            ui.set_min_height((height - SETTINGS_CARD_PADDING * 2.0).max(80.0));
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Log Mode Beku").strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Bersihkan").clicked() {
+                        self.freeze_log.clear();
+                        self.freeze_log_line(
+                            "Log Mode Beku dibersihkan dari panel (berkas log tetap ada)."
+                                .into(),
+                        );
+                    }
+                    if ui.button("Salin log").clicked() {
+                        copy_log = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            let log_height = ui.available_height().max(60.0);
+            egui::ScrollArea::vertical()
+                .id_salt("freeze-log-scroll")
+                .auto_shrink([false, false])
+                .max_height(log_height)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    if self.freeze_log.is_empty() {
+                        ui.label(
+                            egui::RichText::new(
+                                "Belum ada catatan. Transisi keadaan, pembekuan tab, dan aksi media akan tercatat di sini.",
+                            )
+                            .small()
+                            .color(theme::TEXT_DIM),
+                        );
+                    }
+                    for line in &self.freeze_log {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(line)
+                                    .monospace()
+                                    .small()
+                                    .color(theme::TEXT_DIM),
+                            )
+                            .selectable(true)
+                            .wrap(),
+                        );
+                    }
+                });
+        });
+        if copy_log {
+            let text = self.freeze_log.join("\n");
+            self.copy_log(ui.ctx(), "Log Mode Beku", text, false);
         }
     }
 
@@ -3500,6 +4700,7 @@ impl YukiSurfApp {
                 continue;
             };
             let visible = index == self.active
+                && !tab.frozen
                 && self.panel == Panel::None
                 && self.permission_queue.is_empty()
                 && self.picker_pending.is_none()
@@ -3528,6 +4729,8 @@ impl eframe::App for YukiSurfApp {
         self.drain_events(&ctx);
         self.drain_update_events();
         self.drain_filter_events();
+        self.drain_media_key_events(&ctx);
+        self.freeze_tick(&ctx, false);
         self.expire_permissions();
         self.maybe_auto_update_filters(&ctx);
         self.init_engine_if_needed(&ctx);
@@ -3641,9 +4844,19 @@ impl eframe::App for YukiSurfApp {
         {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
+        // Tick Mode Beku 1 detik tetap jalan saat jendela di
+        // belakang game (deteksi pemicu, audio, tab tidur).
+        ctx.request_repaint_after(Duration::from_secs(1));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop_media_keys();
+        if self.priority_applied {
+            for line in crate::freeze::restore_priority() {
+                self.freeze_log_line(line);
+            }
+            self.priority_applied = false;
+        }
         self.save_session();
         self.save_config();
         self.log_line("YukiSurf ditutup, sesi disimpan.".to_string());
@@ -3823,6 +5036,93 @@ fn draw_shield(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) 
         ],
         stroke,
     );
+}
+
+fn draw_play(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let r = rect.shrink2(egui::vec2(rect.width() * 0.22, rect.height() * 0.18));
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(r.left(), r.top()),
+            egui::pos2(r.right(), r.center().y),
+            egui::pos2(r.left(), r.bottom()),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+}
+
+fn draw_pause(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let r = rect.shrink2(egui::vec2(rect.width() * 0.24, rect.height() * 0.18));
+    let bar = r.width() * 0.32;
+    painter.rect_filled(
+        egui::Rect::from_min_size(r.min, egui::vec2(bar, r.height())),
+        egui::CornerRadius::same(1),
+        color,
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(r.right() - bar, r.top()),
+            egui::vec2(bar, r.height()),
+        ),
+        egui::CornerRadius::same(1),
+        color,
+    );
+}
+
+fn draw_next(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let r = rect.shrink2(egui::vec2(rect.width() * 0.18, rect.height() * 0.2));
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(r.left(), r.top()),
+            egui::pos2(r.right() - 3.0, r.center().y),
+            egui::pos2(r.left(), r.bottom()),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(r.right() - 2.5, r.top()),
+            egui::vec2(2.5, r.height()),
+        ),
+        egui::CornerRadius::ZERO,
+        color,
+    );
+}
+
+fn draw_previous(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let r = rect.shrink2(egui::vec2(rect.width() * 0.18, rect.height() * 0.2));
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(r.right(), r.top()),
+            egui::pos2(r.left() + 3.0, r.center().y),
+            egui::pos2(r.right(), r.bottom()),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+    painter.rect_filled(
+        egui::Rect::from_min_size(r.min, egui::vec2(2.5, r.height())),
+        egui::CornerRadius::ZERO,
+        color,
+    );
+}
+
+/// Tanda "jangan bekukan": belah ketupat ice-blue.
+fn draw_pin(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let c = rect.center();
+    let rx = rect.width() * 0.42;
+    let ry = rect.height() * 0.42;
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(c.x, c.y - ry),
+            egui::pos2(c.x + rx, c.y),
+            egui::pos2(c.x, c.y + ry),
+            egui::pos2(c.x - rx, c.y),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
 }
 
 fn permission_kind_label(kind: i32) -> &'static str {
@@ -4045,7 +5345,14 @@ mod tests {
         let labels: Vec<&str> = SettingsCategory::ALL.iter().map(|c| c.label()).collect();
         assert_eq!(
             labels,
-            ["Umum", "Adblock", "Izin situs", "Pembaruan", "Data"]
+            [
+                "Umum",
+                "Adblock",
+                "Mode Beku",
+                "Izin situs",
+                "Pembaruan",
+                "Data"
+            ]
         );
     }
 }

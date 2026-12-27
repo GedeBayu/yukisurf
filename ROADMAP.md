@@ -300,10 +300,31 @@ Normal, pekerjaan latar ditunda.
       Ukuran CPU/RAM Mode Beku, mini player, launcher Riot,
       dan ukur ulang 10 lagu masih pending.
 
-## Milestone 5 — Kebutuhan harian (tertunda eksplisit dari 4)
+## Milestone 5 — Kebutuhan harian + profil privat (selesai dibangun)
 
-- [ ] Bookmark, history, download manager, find in page, zoom
-- [ ] Profil privat terpisah
+Profil privat masuk sekalian atas permintaan pemilik
+(rencana 5.1 dibatalkan). 4.1.1 terpasang di laptop pemilik;
+log audio tanpa spam, CPU/RAM Mode Beku, mini player, ukur
+ulang 10 lagu masih pending.
+
+- [x] Bookmark Ctrl+D/bintang, panel + cari + edit/hapus,
+      atomik `bookmarks.json`, URL tidak dobel
+- [x] History Ctrl+H, batas 5000, dedupe 30 detik, saran
+      alamat bookmark>history, toggle jangan simpan history
+- [x] Download manager Ctrl+J: progres/kecepatan/perkiraan,
+      jeda/lanjut/batal DownloadOperation, riwayat persisten
+      maks 200, nama bentrok aman
+- [x] Find Ctrl+F API Find native ICoreWebView2_28, cadangan
+      JS window.find (iframe di luar hitungan)
+- [x] Zoom Ctrl+Plus/Minus/0 langkah standar, per host
+      persisten, indikator toolbar
+- [x] Profil privat Ctrl+Shift+N InPrivate WebView2 terpisah:
+      tanpa history/sesi/zoom persisten/izin persisten/
+      alamat unduhan persisten, log tersamar; bookmark
+      eksplisit + berkas unduhan tetap tersimpan (jujur)
+- [ ] Konfirmasi laptop pemilik: isolasi login privat vs
+      biasa + bersih setelah tab privat terakhir ditutup,
+      jeda/lanjut unduhan, find, zoom per host, saran alamat
 
 ## Tertunda / belum dijadwalkan
 

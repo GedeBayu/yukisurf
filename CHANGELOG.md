@@ -1,5 +1,79 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.5 — Fitur harian + profil privat
+
+Atas permintaan pemilik, profil privat masuk milestone 5
+sekalian (rencana awal 5.1 dibatalkan). Milestone 4.1.1 sudah
+terpasang di laptop pemilik dan melaporkan versi terbaru;
+log audio tanpa spam, ukuran CPU/RAM Mode Beku, mini player,
+dan ukur ulang 10 lagu masih pending.
+
+- **Bookmark** (Ctrl+D / bintang toolbar, terisi bila sudah
+  dibookmark, klik lagi membuka edit/hapus): panel daftar +
+  pencarian, edit nama, hapus, klik buka tab aktif,
+  Ctrl+klik/klik tengah tab baru. Persisten atomik
+  `bookmarks.json` di folder data, berkas rusak di-backup +
+  log, URL sama tidak dobel, tidak reset saat update.
+- **History** (Ctrl+H): judul, alamat, waktu relatif,
+  hitungan kunjungan; pencarian, hapus per item, hapus semua
+  dengan konfirmasi, klik buka. Hanya navigasi utama berhasil
+  http/https; redirect/SPA dobel dalam 30 detik tidak
+  menggandakan hitungan; kunjungan ulang memperbarui waktu +
+  hitungan; batas 5000 entri, tertua dibuang. Saran alamat
+  saat mengetik dari bookmark (bintang) lalu history,
+  keyboard atas/bawah + Enter + Esc, menu konteks
+  salin/tempel tetap. Toggle persisten "Jangan simpan
+  history" di Pengaturan > Umum: tidak mencatat dan saran
+  history mati, bookmark tetap.
+- **Download manager** (Ctrl+J / tombol Unduhan dengan
+  indikator aktif): progres %, ukuran terunduh/total,
+  kecepatan, sisa waktu berlabel perkiraan, jeda/lanjut/
+  batal lewat ICoreWebView2DownloadOperation (kegagalan
+  dicatat log, tidak diam), buka berkas, buka folder, hapus
+  dari daftar, riwayat persisten `downloads.json` (maks 200,
+  nama sumber tujuan ukuran status waktu). Selesai/gagal/
+  batal satu baris log; nama bentrok tidak menimpa diam-diam;
+  Mode Beku membiarkan unduhan berjalan selesai.
+- **Find in page** (Ctrl+F): bar cari kompak, Enter berikut,
+  Shift+Enter sebelumnya, hitungan "3/12" / "tidak ditemukan",
+  Esc tutup + fokus halaman, toolbar tampil selama terbuka.
+  API Find native WebView2 (ICoreWebView2_28) utama; bila
+  runtime tidak mendukung, cadangan JS window.find +
+  hitungan teks dokumen utama (iframe tidak ikut, indeks
+  aktif tidak diketahui) dan kegagalan native dicatat log.
+- **Zoom** Ctrl+Plus/Ctrl+Minus/Ctrl+0 dari shell dan halaman
+  (AcceleratorKeyPressed), langkah
+  25/33/50/67/75/80/90/100/110/125/150/175/200/250/300/400/
+  500%, indikator persen toolbar klik = reset 100%,
+  tersimpan per host persisten, diterapkan saat navigasi ke
+  host itu, tab baru/Pengaturan 100%, Ctrl+roda mouse ikut
+  tercatat. ZoomFactor controller WebView2.
+- **Profil privat** (Ctrl+Shift+N / tombol Tab privat):
+  isolasi InPrivate resmi WebView2
+  (CreateCoreWebView2ControllerWithOptions +
+  IsInPrivateModeEnabled, profil "yukisurf-private"); semua
+  tab privat satu sesi berbagi profil privat, terpisah dari
+  profil biasa, dibersihkan WebView2 saat tab privat
+  terakhir ditutup. Indikator kunci + label Privat, halaman
+  tab baru privat menjelaskan batas jujur. Tidak dicatat:
+  history, saran dari kunjungan privat, session restore,
+  zoom per-host persisten, izin "selalu" persisten (sesi
+  privat saja), alamat sumber unduhan (unduhan privat hanya
+  tampil sesi berjalan, tidak masuk downloads.json),
+  URL/judul di log (disamarkan "tab privat"), whitelist/
+  element picker dinonaktifkan di tab privat agar host tidak
+  tersimpan. Yang tetap tersimpan hanya tindakan sadar:
+  bookmark eksplisit Ctrl+D/bintang dan berkas unduhan di
+  folder unduhan. Situs dan penyedia jaringan tetap melihat
+  kunjungan. NewWindowRequested mewarisi sifat privat.
+  Adblock/scriptlet/Mode Beku/mini player/toolbar sembunyi/
+  find/zoom sesi tetap bekerja di tab privat.
+- Panel bookmark/riwayat/unduhan kompak Yukino Glass, daftar
+  scroll internal, toolbar tampil selama panel terbuka, Esc
+  menutup, shortcut di Pengaturan > Umum. Config lama terbaca
+  (field baru serde default), pengaturan/sesi/toggle lama
+  tidak reset.
+
 ## v0.1.0-milestone.4.1.1 — Redam kedip deteksi audio Mode Beku
 
 Dari log perangkat pemilik 2026-12-27 (tab YouTube video

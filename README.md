@@ -93,8 +93,20 @@ audio mulai diakui segera, berhenti hanya setelah "tidak
 audio" stabil 3 detik; masa tenggang dihitung dari awal
 senyap yang tidak terputus; log hanya transisi stabil (kedip
 teredam diringkas hitungannya); mini player tidak berkedip.
-Fitur harian (bookmark/history/download manager/find/zoom/
-profil privat) milestone 5.
+Milestone 5 — **fitur harian + profil privat** (profil
+privat masuk sekalian atas permintaan pemilik, bukan 5.1):
+bookmark Ctrl+D + bintang toolbar dan panel pencarian;
+history Ctrl+H (batas 5000, dedupe 30 detik) + saran alamat
+bookmark/history dan toggle "Jangan simpan history";
+download manager Ctrl+J dengan progres/kecepatan/perkiraan
+sisa waktu dan jeda/lanjut/batal; find in page Ctrl+F
+(API Find native WebView2, cadangan JS bila runtime tidak
+mendukung); zoom Ctrl+Plus/Minus/0 tersimpan per host; tab
+privat Ctrl+Shift+N dengan profil InPrivate WebView2
+terpisah — history/sesi/zoom/izin persisten/alamat unduhan
+tidak dicatat, log menyamarkan URL/judul privat, hanya
+bookmark eksplisit dan berkas unduhan yang tetap tersimpan,
+situs/penyedia jaringan tetap melihat kunjungan.
 Iklan first-party tetap kucing-kucingan tanpa
 jaminan 100%.
 CNAME uncloaking ditunda (ongkos latensi/privasi DNS).

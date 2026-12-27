@@ -136,6 +136,46 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   clipboard Windows (bug yang dilaporkan pengguna di milestone
   2, diperbaiki 2.1). Tombol "Salin log" memakai jalur native
   ini + cadangan `copy_text`, sukses/gagal tercatat di log.
+- `src/daily.rs` — fitur harian + profil privat milestone 5.
+  Logika murni teruji Linux: bookmark dedupe/edit/hapus/cari,
+  history dedupe 30 detik + batas 5000 + toggle, saran alamat
+  bookmark>history, langkah zoom standar, format progres/
+  kecepatan/perkiraan unduhan, keputusan catat/tidak catat
+  privat (history/sesi/zoom/izin/unduhan), pewarisan privat
+  jendela baru, label log tersamar, label hitungan find +
+  skrip JS cadangan. Data: `bookmarks.json`, `history.json`,
+  `downloads.json` (maks 200) atomik di folder data, rusak
+  di-backup + log; config baru `no_history` + `zoom_by_host`
+  serde default. **Profil privat**: controller InPrivate
+  resmi WebView2 (`ICoreWebView2Environment10::
+  CreateCoreWebView2ControllerOptions` +
+  `SetIsInPrivateModeEnabled(true)` + profil
+  "yukisurf-private" + `CreateCoreWebView2ControllerWithOptions`);
+  semua tab privat satu sesi berbagi profil itu, WebView2
+  membersihkannya saat controller privat terakhir tutup —
+  jangan ganti ke profil biasa diam-diam bila API gagal,
+  kegagalan harus jelas. Tab privat tidak masuk
+  session/history/saran/zoom persisten/izin persisten/
+  downloads.json; izin "selalu" privat hanya memori sesi
+  (`AdblockShared::private_permissions`, dibersihkan saat
+  sesi privat berakhir); log menyamarkan URL/judul/host
+  privat ("tab privat") di semua jalur termasuk blocked log,
+  Mode Beku, izin, unduhan, proses gagal — audit jalur log
+  baru terhadap aturan ini. Whitelist + element picker
+  dinonaktifkan di tab privat (menyimpan host). Bookmark
+  eksplisit dan berkas unduhan dari tab privat tetap
+  tersimpan (tindakan sadar, dinyatakan di UI/docs).
+  **Unduhan**: registry thread-local DownloadOperation per
+  id; jeda/lanjut/batal nyata, progres BytesReceivedChanged
+  di-throttle 250ms, state selesai/batal melepas registry,
+  jeda/terganggu dipertahankan untuk lanjut; nama bentrok
+  unik, tidak menimpa. **Find**: API native
+  `ICoreWebView2_28::Find` + `ICoreWebView2Environment15::
+  CreateFindOptions` (bukan _27 — itu ScreenCapture);
+  cadangan JS window.find hanya teks dokumen utama.
+  **Zoom**: ZoomFactor controller, ZoomFactorChanged
+  menangkap Ctrl+roda mouse; jaga cek berubah agar tidak
+  loop umpan balik.
 - `src/theme.rs` — palet Yukino Glass + snowflake gambar manual.
 - `tools/make_icon.py` — ikon programatis (navy, Y ice-blue,
   snowflake) ke `assets/yukisurf.png` + `.ico` multi-ukuran;
@@ -472,7 +512,10 @@ prioritas/EcoQoS pohon WebView2, RegisterHotKey media saat
 game fullscreen, mini player di YouTube/YouTube Music/Spotify
 sungguhan), dan hover toolbar otomatis asli (posisi kursor
 di atas WebView2, gerbang jendela depan, Ctrl+Shift+H dari
-halaman, drag title bar) **tidak bisa dites dari Linux** — hanya
+halaman, drag title bar), isolasi InPrivate asli (login
+privat vs biasa, bersih setelah tab privat terakhir tutup),
+jeda/lanjut/batal unduhan asli, Find native, dan ZoomFactor
+asli **tidak bisa dites dari Linux** — hanya
 terkompilasi; logika murninya teruji unit. Mesin
 adblock dan perakitan scriptlet teruji di Linux dengan daftar serta
 sumber daya sungguhan; hasil anti-iklan YouTube tetap hanya terbukti

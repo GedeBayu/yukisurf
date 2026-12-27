@@ -71,6 +71,30 @@ pub struct Config {
     /// di Pengaturan > Umum / tombol toolbar, Ctrl+Shift+H
     /// mengunci tampil.
     pub toolbar_auto_hide: bool,
+    /// Jangan simpan history (milestone 5): kunjungan tidak
+    /// dicatat dan saran alamat dari history tidak muncul;
+    /// bookmark tetap bekerja. Bawaan mati (history disimpan).
+    pub no_history: bool,
+    /// Zoom tersimpan per host dalam persen (milestone 5).
+    /// Tab privat tidak pernah menulis ke sini.
+    pub zoom_by_host: Vec<ZoomEntry>,
+}
+
+/// Zoom persisten satu host (persen, 100 = normal).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ZoomEntry {
+    pub host: String,
+    pub percent: u32,
+}
+
+impl Default for ZoomEntry {
+    fn default() -> Self {
+        ZoomEntry {
+            host: String::new(),
+            percent: 100,
+        }
+    }
 }
 
 /// Satu aturan kustom pengguna dengan keadaan aktif/nonaktif.
@@ -130,6 +154,8 @@ impl Default for Config {
             freeze_grace_secs: 60,
             tab_sleep_minutes: 15,
             toolbar_auto_hide: true,
+            no_history: false,
+            zoom_by_host: Vec::new(),
         }
     }
 }
@@ -225,6 +251,38 @@ impl Store {
 
     pub fn save_session(&self, session: &Session) -> Result<(), String> {
         save_json(&self.dir.join("session.json"), session)
+    }
+
+    /// Bookmark persisten (milestone 5): bookmarks.json, atomik,
+    /// berkas rusak dicadangkan + dicatat seperti config/sesi.
+    pub fn load_bookmarks(&self) -> (Vec<crate::daily::Bookmark>, Vec<String>) {
+        load_json(&self.dir.join("bookmarks.json"))
+    }
+
+    pub fn save_bookmarks(&self, bookmarks: &[crate::daily::Bookmark]) -> Result<(), String> {
+        save_json(&self.dir.join("bookmarks.json"), &bookmarks)
+    }
+
+    /// History persisten (milestone 5): history.json. Tab privat
+    /// dan toggle "jangan simpan history" tidak pernah menulis
+    /// kunjungan ke sini (keputusan di daily.rs).
+    pub fn load_history(&self) -> (Vec<crate::daily::HistoryEntry>, Vec<String>) {
+        load_json(&self.dir.join("history.json"))
+    }
+
+    pub fn save_history(&self, history: &[crate::daily::HistoryEntry]) -> Result<(), String> {
+        save_json(&self.dir.join("history.json"), &history)
+    }
+
+    /// Riwayat unduhan persisten (milestone 5): downloads.json.
+    /// Pemanggil menyaring unduhan privat keluar sebelum simpan
+    /// (daily::downloads_to_persist).
+    pub fn load_downloads(&self) -> (Vec<crate::daily::DownloadRecord>, Vec<String>) {
+        load_json(&self.dir.join("downloads.json"))
+    }
+
+    pub fn save_downloads(&self, downloads: &[crate::daily::DownloadRecord]) -> Result<(), String> {
+        save_json(&self.dir.join("downloads.json"), &downloads)
     }
 }
 
@@ -424,6 +482,10 @@ mod tests {
         // Config sebelum milestone 4.1: toolbar sembunyi
         // otomatis menyala sesuai permintaan pemilik.
         assert!(loaded.toolbar_auto_hide);
+        // Config sebelum milestone 5: history disimpan, zoom
+        // per-host kosong.
+        assert!(!loaded.no_history);
+        assert!(loaded.zoom_by_host.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

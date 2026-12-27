@@ -301,6 +301,10 @@ pub struct AdblockShared {
     block_third_party_cookies: AtomicBool,
     /// Keputusan izin situs "selalu": (host, kode jenis, izinkan).
     site_permissions: Mutex<Vec<(String, i32, bool)>>,
+    /// Keputusan izin "selalu" sesi privat (milestone 5): hanya
+    /// di memori, dibuang saat tab privat terakhir ditutup,
+    /// tidak pernah ditulis ke config.
+    private_permissions: Mutex<Vec<(String, i32, bool)>>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -349,6 +353,7 @@ impl AdblockShared {
             strip_tracking_params: AtomicBool::new(true),
             block_third_party_cookies: AtomicBool::new(false),
             site_permissions: Mutex::new(Vec::new()),
+            private_permissions: Mutex::new(Vec::new()),
         }
     }
 
@@ -375,6 +380,29 @@ impl AdblockShared {
             .iter()
             .find(|(h, k, _)| *k == kind && host_matches(host, h))
             .map(|(_, _, allow)| *allow)
+    }
+
+    /// Keputusan izin sesi privat untuk host+jenis, bila ada.
+    /// Tab privat tidak memakai keputusan tersimpan profil biasa:
+    /// izin ditanyakan lagi dan "selalu" hanya berlaku sesi ini.
+    pub fn private_permission_decision(&self, host: &str, kind: i32) -> Option<bool> {
+        self.private_permissions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(h, k, _)| *k == kind && host_matches(host, h))
+            .map(|(_, _, allow)| *allow)
+    }
+
+    pub fn set_private_permission(&self, host: &str, kind: i32, allow: bool) {
+        let mut permissions = self.private_permissions.lock().unwrap();
+        permissions.retain(|(h, k, _)| !(*k == kind && h == host));
+        permissions.push((host.to_string(), kind, allow));
+    }
+
+    /// Sesi privat berakhir: buang semua keputusan izin privat.
+    pub fn clear_private_permissions(&self) {
+        self.private_permissions.lock().unwrap().clear();
     }
 
     /// Cookie pihak ketiga tidak dikirim untuk request ini?

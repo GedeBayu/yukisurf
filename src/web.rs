@@ -25,6 +25,22 @@ pub enum Shortcut {
     /// (milestone 4.1). Harus bekerja juga saat toolbar sembunyi
     /// dan fokus di halaman.
     ToggleToolbarLock,
+    /// Ctrl+D: bookmark halaman aktif (milestone 5).
+    Bookmark,
+    /// Ctrl+H: panel history (milestone 5).
+    History,
+    /// Ctrl+J: panel unduhan (milestone 5).
+    Downloads,
+    /// Ctrl+F: cari di halaman (milestone 5).
+    Find,
+    /// Ctrl+Plus: zoom naik satu langkah (milestone 5).
+    ZoomIn,
+    /// Ctrl+Minus: zoom turun satu langkah.
+    ZoomOut,
+    /// Ctrl+0: zoom kembali 100%.
+    ZoomReset,
+    /// Ctrl+Shift+N: tab privat baru (milestone 5).
+    PrivateTab,
 }
 
 #[derive(Debug)]
@@ -52,7 +68,10 @@ pub enum WebEvent {
         can_back: bool,
         can_forward: bool,
     },
+    /// Jendela baru dari tab `id`: tab baru mewarisi sifat
+    /// privat tab sumbernya (milestone 5).
     NewWindow {
+        id: u64,
         url: String,
     },
     PermissionDenied {
@@ -82,9 +101,46 @@ pub enum WebEvent {
     PickerCancelled {
         id: u64,
     },
-    Download {
-        id: u64,
+    /// Unduhan dimulai (milestone 5 download manager). Untuk
+    /// tab privat, shell tidak mencatat alamat sumber ke berkas
+    /// persisten/log.
+    DownloadStarted {
+        download_id: u64,
+        tab_id: u64,
+        file_name: String,
+        source_url: String,
+        target_path: String,
+        total_bytes: Option<u64>,
+        private: bool,
+    },
+    /// Progres/keadaan unduhan berubah (diredam di lapisan web
+    /// agar tidak membanjiri shell).
+    DownloadProgress {
+        download_id: u64,
+        received_bytes: u64,
+        total_bytes: Option<u64>,
+        status: crate::daily::DownloadStatus,
+        interrupt_reason: String,
+    },
+    /// Unduhan gagal dimulai; `private` agar log tidak menyebut
+    /// alamat privat.
+    DownloadError {
+        tab_id: u64,
         message: String,
+        private: bool,
+    },
+    /// Hasil find-in-page: indeks aktif (mulai 0) dan jumlah
+    /// hasil; indeks None pada jalur JS cadangan.
+    FindResult {
+        id: u64,
+        active: Option<i32>,
+        count: i32,
+        error: Option<String>,
+    },
+    /// Zoom tab berubah (termasuk Ctrl+roda di halaman).
+    ZoomChanged {
+        id: u64,
+        percent: u32,
     },
     Favicon {
         id: u64,
@@ -173,10 +229,30 @@ impl Engine {
         })
     }
 
-    pub fn create_tab(&self, id: u64, url: &str) -> Result<TabView, String> {
+    /// Buat tab; `private` memakai profil InPrivate resmi
+    /// WebView2 yang terpisah dari profil biasa (milestone 5).
+    /// Bila runtime tidak mendukung InPrivate, tab privat gagal
+    /// dibuat dengan alasan jelas — tidak diam-diam jadi tab
+    /// biasa.
+    pub fn create_tab(&self, id: u64, url: &str, private: bool) -> Result<TabView, String> {
         Ok(TabView {
-            inner: self.inner.create_tab(id, url)?,
+            inner: self.inner.create_tab(id, url, private)?,
         })
+    }
+
+    /// Jeda/lanjut/batal unduhan berjalan (ICoreWebView2
+    /// DownloadOperation). Kegagalan dikembalikan untuk dicatat
+    /// dan ditampilkan, tidak diam-diam.
+    pub fn download_pause(&self, download_id: u64) -> Result<(), String> {
+        self.inner.download_pause(download_id)
+    }
+
+    pub fn download_resume(&self, download_id: u64) -> Result<(), String> {
+        self.inner.download_resume(download_id)
+    }
+
+    pub fn download_cancel(&self, download_id: u64) -> Result<(), String> {
+        self.inner.download_cancel(download_id)
     }
 
     /// Tracking prevention ketat WebView2 (profil bersama).
@@ -263,6 +339,24 @@ impl TabView {
     ) {
         self.inner.media_control(action, tx, ctx)
     }
+    /// Zoom halaman dalam persen (100 = normal) lewat
+    /// ZoomFactor controller WebView2.
+    pub fn set_zoom(&self, percent: u32) -> Result<(), String> {
+        self.inner.set_zoom(percent)
+    }
+    /// Mulai find-in-page; hasil datang sebagai FindResult.
+    pub fn find_start(&self, term: &str, tx: &EventTx, ctx: &egui::Context) {
+        self.inner.find_start(term, tx, ctx)
+    }
+    pub fn find_next(&self, tx: &EventTx, ctx: &egui::Context) {
+        self.inner.find_next(tx, ctx)
+    }
+    pub fn find_previous(&self, tx: &EventTx, ctx: &egui::Context) {
+        self.inner.find_previous(tx, ctx)
+    }
+    pub fn find_stop(&self) {
+        self.inner.find_stop()
+    }
 }
 
 #[cfg(not(windows))]
@@ -290,9 +384,21 @@ mod imp {
             Err("Mesin web hanya tersedia di Windows.".to_string())
         }
 
-        pub fn create_tab(&self, id: u64, _url: &str) -> Result<TabView, String> {
+        pub fn create_tab(&self, id: u64, _url: &str, _private: bool) -> Result<TabView, String> {
             let _ = id;
             Err("Mesin web hanya tersedia di Windows.".to_string())
+        }
+
+        pub fn download_pause(&self, _download_id: u64) -> Result<(), String> {
+            Err("Unduhan hanya tersedia di Windows.".to_string())
+        }
+
+        pub fn download_resume(&self, _download_id: u64) -> Result<(), String> {
+            Err("Unduhan hanya tersedia di Windows.".to_string())
+        }
+
+        pub fn download_cancel(&self, _download_id: u64) -> Result<(), String> {
+            Err("Unduhan hanya tersedia di Windows.".to_string())
         }
 
         pub fn set_tracking_prevention(&self, _strict: bool) -> Result<(), String> {
@@ -356,6 +462,25 @@ mod imp {
             });
             ctx.request_repaint();
         }
+        pub fn set_zoom(&self, _percent: u32) -> Result<(), String> {
+            Err("Zoom hanya tersedia di Windows.".to_string())
+        }
+        pub fn find_start(&self, _term: &str, tx: &EventTx, ctx: &egui::Context) {
+            let _ = tx.send(WebEvent::FindResult {
+                id: 0,
+                active: None,
+                count: 0,
+                error: Some("find hanya tersedia di Windows".to_string()),
+            });
+            ctx.request_repaint();
+        }
+        pub fn find_next(&self, tx: &EventTx, ctx: &egui::Context) {
+            self.find_start("", tx, ctx)
+        }
+        pub fn find_previous(&self, tx: &EventTx, ctx: &egui::Context) {
+            self.find_start("", tx, ctx)
+        }
+        pub fn find_stop(&self) {}
     }
 }
 
@@ -499,14 +624,41 @@ mod imp {
             })
         }
 
-        pub fn create_tab(&self, id: u64, url: &str) -> std::result::Result<TabView, String> {
+        pub fn create_tab(
+            &self,
+            id: u64,
+            url: &str,
+            private: bool,
+        ) -> std::result::Result<TabView, String> {
             let env = self.env.clone();
             let hwnd = self.hwnd;
             let (send, recv) = mpsc::channel();
             CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
                 Box::new(move |handler| unsafe {
-                    env.CreateCoreWebView2Controller(hwnd, &handler)
-                        .map_err(webview2_com::Error::WindowsError)
+                    if private {
+                        // Profil privat resmi WebView2 (milestone
+                        // 5): controller options IsInPrivateMode
+                        // Enabled + nama profil bersama supaya
+                        // semua tab privat satu sesi berbagi
+                        // cookie/storage yang sama, terpisah dari
+                        // profil biasa, dan dibersihkan WebView2
+                        // saat controller privat terakhir ditutup.
+                        // Runtime lama tanpa API ini: gagal jelas,
+                        // tidak diam-diam jadi tab biasa.
+                        let env10 = env
+                            .cast::<ICoreWebView2Environment10>()
+                            .map_err(webview2_com::Error::WindowsError)?;
+                        let options = env10.CreateCoreWebView2ControllerOptions()?;
+                        let profile_name = wide("yukisurf-private");
+                        options.SetProfileName(PCWSTR::from_raw(profile_name.as_ptr()))?;
+                        options.SetIsInPrivateModeEnabled(true)?;
+                        env10
+                            .CreateCoreWebView2ControllerWithOptions(hwnd, &options, &handler)
+                            .map_err(webview2_com::Error::WindowsError)
+                    } else {
+                        env.CreateCoreWebView2Controller(hwnd, &handler)
+                            .map_err(webview2_com::Error::WindowsError)
+                    }
                 }),
                 Box::new(move |error_code, controller| {
                     error_code?;
@@ -516,13 +668,36 @@ mod imp {
                     Ok(())
                 }),
             )
-            .map_err(|e| err_text("membuat controller tab", e))?;
+            .map_err(|e| {
+                err_text(
+                    if private {
+                        "membuat tab privat"
+                    } else {
+                        "membuat controller tab"
+                    },
+                    e,
+                )
+            })?;
             let controller = recv
                 .recv()
                 .map_err(|_| "controller tab tidak merespons".to_string())?;
             let webview = unsafe { controller.CoreWebView2() }
                 .map_err(|e| err_text("mengambil CoreWebView2", e))?;
-            if self.profile_webview.borrow().is_none() {
+            if private {
+                // Tracking prevention berlaku juga di profil
+                // privat (profil terpisah, pengaturan sama).
+                if let Some(strict) = self.tracking_strict.get() {
+                    if let Err(e) = apply_tracking_prevention(&webview, strict) {
+                        emit(
+                            &self.tx,
+                            &self.ctx,
+                            WebEvent::Log(format!(
+                                "Tracking prevention tab privat gagal diterapkan: {e}"
+                            )),
+                        );
+                    }
+                }
+            } else if self.profile_webview.borrow().is_none() {
                 *self.profile_webview.borrow_mut() = Some(webview.clone());
                 if let Some(strict) = self.tracking_strict.get() {
                     if let Err(e) = self.set_tracking_prevention(strict) {
@@ -562,13 +737,17 @@ mod imp {
                 &self.tx,
                 &self.ctx,
                 &self.adblock,
+                private,
             );
 
             let tab = TabView {
                 controller,
                 webview,
+                env: self.env.clone(),
                 id,
                 adblock: self.adblock.clone(),
+                find: RefCell::new(None),
+                find_term: RefCell::new(String::new()),
             };
             if !url.is_empty() {
                 tab.navigate(url)?;
@@ -587,37 +766,70 @@ mod imp {
                 // Belum ada tab; diterapkan saat tab pertama dibuat.
                 return Ok(());
             };
-            unsafe {
-                let webview13 = webview
-                    .cast::<ICoreWebView2_13>()
-                    .map_err(|e| err_text("profil WebView2 tidak tersedia", e))?;
-                let profile = webview13
-                    .Profile()
-                    .map_err(|e| err_text("mengambil profil WebView2", e))?;
-                let profile3 = profile
-                    .cast::<ICoreWebView2Profile3>()
-                    .map_err(|e| err_text("tracking prevention tidak didukung runtime ini", e))?;
-                let level = if strict {
-                    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
-                } else {
-                    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
-                };
-                profile3
-                    .SetPreferredTrackingPreventionLevel(level)
-                    .map_err(|e| err_text("mengatur tracking prevention", e))
-            }
+            apply_tracking_prevention(&webview, strict)
         }
 
         pub fn resolve_permission(&self, req_id: u64, allow: bool) -> bool {
             resolve_pending_permission(req_id, allow)
+        }
+
+        pub fn download_pause(&self, download_id: u64) -> std::result::Result<(), String> {
+            download_operation(download_id, "jeda", |operation| unsafe {
+                operation.Pause()
+            })
+        }
+
+        pub fn download_resume(&self, download_id: u64) -> std::result::Result<(), String> {
+            download_operation(download_id, "lanjut", |operation| unsafe {
+                operation.Resume()
+            })
+        }
+
+        pub fn download_cancel(&self, download_id: u64) -> std::result::Result<(), String> {
+            download_operation(download_id, "batal", |operation| unsafe {
+                operation.Cancel()
+            })
+        }
+    }
+
+    /// Terapkan tracking prevention ke profil webview ini
+    /// (profil biasa maupun privat sama-sama dihormati).
+    fn apply_tracking_prevention(
+        webview: &ICoreWebView2,
+        strict: bool,
+    ) -> std::result::Result<(), String> {
+        unsafe {
+            let webview13 = webview
+                .cast::<ICoreWebView2_13>()
+                .map_err(|e| err_text("profil WebView2 tidak tersedia", e))?;
+            let profile = webview13
+                .Profile()
+                .map_err(|e| err_text("mengambil profil WebView2", e))?;
+            let profile3 = profile
+                .cast::<ICoreWebView2Profile3>()
+                .map_err(|e| err_text("tracking prevention tidak didukung runtime ini", e))?;
+            let level = if strict {
+                COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
+            } else {
+                COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
+            };
+            profile3
+                .SetPreferredTrackingPreventionLevel(level)
+                .map_err(|e| err_text("mengatur tracking prevention", e))
         }
     }
 
     pub struct TabView {
         controller: ICoreWebView2Controller,
         webview: ICoreWebView2,
+        env: ICoreWebView2Environment,
         id: u64,
         adblock: Arc<AdblockShared>,
+        /// Objek Find WebView2 tab ini (dibuat malas saat
+        /// Ctrl+F pertama; handler hitungan dipasang sekali).
+        find: RefCell<Option<ICoreWebView2Find>>,
+        /// Term find terakhir, untuk jalur JS cadangan.
+        find_term: RefCell<String>,
     }
 
     impl Drop for TabView {
@@ -633,7 +845,7 @@ mod imp {
         pub fn navigate(&self, url: &str) -> std::result::Result<(), String> {
             let target = wide(url);
             unsafe { self.webview.Navigate(PCWSTR::from_raw(target.as_ptr())) }
-                .map_err(|e| err_text(&format!("navigasi ke {url}"), e))
+                .map_err(|e| err_text("navigasi halaman", e))
         }
         pub fn back(&self) {
             unsafe {
@@ -849,6 +1061,243 @@ mod imp {
                 );
             }
         }
+
+        pub fn set_zoom(&self, percent: u32) -> std::result::Result<(), String> {
+            unsafe { self.controller.SetZoomFactor(percent as f64 / 100.0) }
+                .map_err(|e| err_text("mengatur zoom halaman", e))
+        }
+
+        /// Objek Find tab ini; dibuat + handler hitungan dipasang
+        /// sekali. Err bila runtime tidak mendukung API Find
+        /// (pemanggil jatuh ke jalur JS cadangan).
+        fn find_object(
+            &self,
+            tx: &EventTx,
+            ctx: &egui::Context,
+        ) -> std::result::Result<ICoreWebView2Find, String> {
+            if let Some(find) = self.find.borrow().as_ref() {
+                return Ok(find.clone());
+            }
+            let webview28 = self
+                .webview
+                .cast::<ICoreWebView2_28>()
+                .map_err(|e| err_text("API Find tidak didukung runtime ini", e))?;
+            let find =
+                unsafe { webview28.Find() }.map_err(|e| err_text("mengambil objek Find", e))?;
+            let id = self.id;
+            let mut token: i64 = 0;
+            unsafe {
+                let (tx2, ctx2) = (tx.clone(), ctx.clone());
+                let handler =
+                    FindActiveMatchIndexChangedEventHandler::create(Box::new(move |sender, _| {
+                        if let Some(sender) = sender {
+                            emit_find_counts(id, &sender, &tx2, &ctx2);
+                        }
+                        Ok(())
+                    }));
+                let _ = find.add_ActiveMatchIndexChanged(&handler, &mut token);
+                let (tx2, ctx2) = (tx.clone(), ctx.clone());
+                let handler =
+                    FindMatchCountChangedEventHandler::create(Box::new(move |sender, _| {
+                        if let Some(sender) = sender {
+                            emit_find_counts(id, &sender, &tx2, &ctx2);
+                        }
+                        Ok(())
+                    }));
+                let _ = find.add_MatchCountChanged(&handler, &mut token);
+            }
+            *self.find.borrow_mut() = Some(find.clone());
+            Ok(find)
+        }
+
+        pub fn find_start(&self, term: &str, tx: &EventTx, ctx: &egui::Context) {
+            *self.find_term.borrow_mut() = term.to_string();
+            let id = self.id;
+            if term.is_empty() {
+                self.find_stop();
+                emit(
+                    tx,
+                    ctx,
+                    WebEvent::FindResult {
+                        id,
+                        active: None,
+                        count: 0,
+                        error: None,
+                    },
+                );
+                return;
+            }
+            let started = (|| -> std::result::Result<(), String> {
+                let find = self.find_object(tx, ctx)?;
+                let env15 = self
+                    .env
+                    .cast::<ICoreWebView2Environment15>()
+                    .map_err(|e| err_text("opsi Find tidak didukung runtime ini", e))?;
+                let options = unsafe { env15.CreateFindOptions() }
+                    .map_err(|e| err_text("membuat opsi Find", e))?;
+                unsafe {
+                    let wide_term = wide(term);
+                    options
+                        .SetFindTerm(PCWSTR::from_raw(wide_term.as_ptr()))
+                        .map_err(|e| err_text("mengatur kata Find", e))?;
+                    let _ = options.SetIsCaseSensitive(false);
+                    let _ = options.SetShouldHighlightAllMatches(true);
+                    let _ = options.SetShouldMatchWord(false);
+                    let _ = options.SetSuppressDefaultFindDialog(true);
+                }
+                let (handler_tx, handler_ctx) = (tx.clone(), ctx.clone());
+                let find_clone = find.clone();
+                let handler = FindStartCompletedHandler::create(Box::new(move |error_code| {
+                    if error_code.is_err() {
+                        emit(
+                            &handler_tx,
+                            &handler_ctx,
+                            WebEvent::FindResult {
+                                id,
+                                active: None,
+                                count: 0,
+                                error: Some(format!("Find gagal: {error_code:?}")),
+                            },
+                        );
+                    } else {
+                        emit_find_counts(id, &find_clone, &handler_tx, &handler_ctx);
+                    }
+                    Ok(())
+                }));
+                unsafe { find.Start(&options, &handler) }.map_err(|e| err_text("memulai Find", e))
+            })();
+            if let Err(error) = started {
+                // Jalur cadangan JS: window.find + hitungan teks
+                // dokumen utama (iframe tidak ikut, dinyatakan di
+                // docs). Kegagalan API native tetap dicatat.
+                emit(
+                    tx,
+                    ctx,
+                    WebEvent::Log(format!(
+                        "Find native tidak tersedia ({error}); memakai pencarian cadangan halaman."
+                    )),
+                );
+                self.find_js(false, tx, ctx);
+            }
+        }
+
+        pub fn find_next(&self, tx: &EventTx, ctx: &egui::Context) {
+            match self.find.borrow().as_ref() {
+                Some(find) => {
+                    if let Err(e) = unsafe { find.FindNext() } {
+                        emit(
+                            tx,
+                            ctx,
+                            WebEvent::FindResult {
+                                id: self.id,
+                                active: None,
+                                count: 0,
+                                error: Some(format!("Find berikutnya gagal: {e}")),
+                            },
+                        );
+                    }
+                    // Hitungan diperbarui handler perubahan indeks.
+                }
+                None => self.find_js(false, tx, ctx),
+            }
+        }
+
+        pub fn find_previous(&self, tx: &EventTx, ctx: &egui::Context) {
+            match self.find.borrow().as_ref() {
+                Some(find) => {
+                    if let Err(e) = unsafe { find.FindPrevious() } {
+                        emit(
+                            tx,
+                            ctx,
+                            WebEvent::FindResult {
+                                id: self.id,
+                                active: None,
+                                count: 0,
+                                error: Some(format!("Find sebelumnya gagal: {e}")),
+                            },
+                        );
+                    }
+                }
+                None => self.find_js(true, tx, ctx),
+            }
+        }
+
+        pub fn find_stop(&self) {
+            if let Some(find) = self.find.borrow().as_ref() {
+                unsafe {
+                    let _ = find.Stop();
+                }
+            }
+        }
+
+        /// Find cadangan lewat JS (daily::find_js_script).
+        fn find_js(&self, backwards: bool, tx: &EventTx, ctx: &egui::Context) {
+            let id = self.id;
+            let term = self.find_term.borrow().clone();
+            let script = wide(&crate::daily::find_js_script(&term, backwards));
+            let (handler_tx, handler_ctx) = (tx.clone(), ctx.clone());
+            let handler =
+                ExecuteScriptCompletedHandler::create(Box::new(move |error_code, result| {
+                    let event = if error_code.is_err() {
+                        WebEvent::FindResult {
+                            id,
+                            active: None,
+                            count: 0,
+                            error: Some(format!("find cadangan gagal: {error_code:?}")),
+                        }
+                    } else {
+                        match crate::daily::parse_find_js_result(&result) {
+                            Ok((count, _found)) => WebEvent::FindResult {
+                                id,
+                                active: None,
+                                count,
+                                error: None,
+                            },
+                            Err(error) => WebEvent::FindResult {
+                                id,
+                                active: None,
+                                count: 0,
+                                error: Some(error),
+                            },
+                        }
+                    };
+                    emit(&handler_tx, &handler_ctx, event);
+                    Ok(())
+                }));
+            if let Err(e) = unsafe {
+                self.webview
+                    .ExecuteScript(PCWSTR::from_raw(script.as_ptr()), &handler)
+            } {
+                emit(
+                    tx,
+                    ctx,
+                    WebEvent::FindResult {
+                        id,
+                        active: None,
+                        count: 0,
+                        error: Some(format!("find cadangan gagal dimulai: {e}")),
+                    },
+                );
+            }
+        }
+    }
+
+    fn emit_find_counts(id: u64, find: &ICoreWebView2Find, tx: &EventTx, ctx: &egui::Context) {
+        let (mut active, mut count) = (-1i32, 0i32);
+        unsafe {
+            let _ = find.ActiveMatchIndex(&mut active);
+            let _ = find.MatchCount(&mut count);
+        }
+        emit(
+            tx,
+            ctx,
+            WebEvent::FindResult {
+                id,
+                active: if active >= 0 { Some(active) } else { None },
+                count,
+                error: None,
+            },
+        );
     }
 
     fn history_event(id: u64, webview: &ICoreWebView2) -> WebEvent {
@@ -895,6 +1344,7 @@ mod imp {
         last_url: String,
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn register_handlers(
         id: u64,
         controller: &ICoreWebView2Controller,
@@ -903,6 +1353,7 @@ mod imp {
         tx: &EventTx,
         ctx: &egui::Context,
         adblock: &Arc<AdblockShared>,
+        private: bool,
     ) {
         let cosmetic = Rc::new(RefCell::new(CosmeticState::default()));
         let mut token: i64 = 0;
@@ -1106,7 +1557,7 @@ mod imp {
                         if args.Uri(&mut uri).is_ok() {
                             let url = take_pwstr(uri);
                             let _ = args.SetHandled(true);
-                            emit(&tx, &ctx, WebEvent::NewWindow { url });
+                            emit(&tx, &ctx, WebEvent::NewWindow { id, url });
                         }
                     }
                     Ok(())
@@ -1132,7 +1583,16 @@ mod imp {
                         let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
                         let _ = args.PermissionKind(&mut kind);
                         let host = host_of(&uri);
-                        match adblock.permission_decision(&host, kind.0) {
+                        // Tab privat tidak memakai keputusan
+                        // tersimpan profil biasa; hanya keputusan
+                        // sesi privat (memori, dibuang saat sesi
+                        // privat berakhir).
+                        let decision = if private {
+                            adblock.private_permission_decision(&host, kind.0)
+                        } else {
+                            adblock.permission_decision(&host, kind.0)
+                        };
+                        match decision {
                             Some(allow) => {
                                 let _ = args.SetState(if allow {
                                     COREWEBVIEW2_PERMISSION_STATE_ALLOW
@@ -1143,9 +1603,19 @@ mod imp {
                                     &tx,
                                     &ctx,
                                     WebEvent::Log(format!(
-                                        "Izin {} untuk {host}: {} (keputusan tersimpan).",
+                                        "Izin {} untuk {}: {} ({}).",
                                         permission_kind_name(kind),
-                                        if allow { "diizinkan" } else { "ditolak" }
+                                        if private {
+                                            "situs di tab privat".to_string()
+                                        } else {
+                                            host.clone()
+                                        },
+                                        if allow { "diizinkan" } else { "ditolak" },
+                                        if private {
+                                            "keputusan sesi privat"
+                                        } else {
+                                            "keputusan tersimpan"
+                                        }
                                     )),
                                 );
                             }
@@ -1227,21 +1697,50 @@ mod imp {
                 }));
                 let _ = webview.add_ProcessFailed(&handler, &mut token);
             }
-            // --- Unduhan dasar ke folder Downloads ---
+            // --- Unduhan ke folder Downloads + download manager
+            // (milestone 5): progres, jeda/lanjut/batal. ---
             if let Ok(webview4) = webview.cast::<ICoreWebView2_4>() {
                 let (tx, ctx) = (tx.clone(), ctx.clone());
                 let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
-                        match handle_download_start(id, &args, &tx, &ctx) {
+                        match handle_download_start(id, private, &args, &tx, &ctx) {
                             Ok(()) => {}
                             Err(message) => {
-                                emit(&tx, &ctx, WebEvent::Download { id, message });
+                                emit(
+                                    &tx,
+                                    &ctx,
+                                    WebEvent::DownloadError {
+                                        tab_id: id,
+                                        message,
+                                        private,
+                                    },
+                                );
                             }
                         }
                     }
                     Ok(())
                 }));
                 let _ = webview4.add_DownloadStarting(&handler, &mut token);
+            }
+            // --- Zoom berubah (Ctrl+roda di halaman / shell) ---
+            {
+                let (tx, ctx) = (tx.clone(), ctx.clone());
+                let controller_clone = controller.clone();
+                let handler = ZoomFactorChangedEventHandler::create(Box::new(move |_, _| {
+                    let mut factor = 1.0f64;
+                    if controller_clone.ZoomFactor(&mut factor).is_ok() {
+                        emit(
+                            &tx,
+                            &ctx,
+                            WebEvent::ZoomChanged {
+                                id,
+                                percent: crate::daily::zoom_percent_from_factor(factor),
+                            },
+                        );
+                    }
+                    Ok(())
+                }));
+                let _ = controller.add_ZoomFactorChanged(&handler, &mut token);
             }
             // --- Favicon ---
             if let Ok(webview15) = webview.cast::<ICoreWebView2_15>() {
@@ -1303,16 +1802,34 @@ mod imp {
             const VK_L: u32 = 0x4C;
             const VK_R: u32 = 0x52;
             const VK_H: u32 = 0x48;
+            const VK_D: u32 = 0x44;
+            const VK_F: u32 = 0x46;
+            const VK_J: u32 = 0x4A;
+            const VK_N: u32 = 0x4E;
             const VK_F5: u32 = 0x74;
             const VK_TAB: u32 = 0x09;
+            // Tombol =/+ dan -/_ pada layout umum; Ctrl+Plus
+            // sering tiba sebagai VK_OEM_PLUS dengan Shift.
+            const VK_OEM_PLUS: u32 = 0xBB;
+            const VK_OEM_MINUS: u32 = 0xBD;
+            const VK_ADD: u32 = 0x6B;
+            const VK_SUBTRACT: u32 = 0x6D;
             match (ctrl, shift, vk) {
                 (true, true, VK_H) => Some(Shortcut::ToggleToolbarLock),
+                (true, true, VK_N) => Some(Shortcut::PrivateTab),
                 (true, _, VK_T) => Some(Shortcut::NewTab),
                 (true, _, VK_W) => Some(Shortcut::CloseTab),
                 (true, _, VK_L) => Some(Shortcut::FocusAddress),
                 (true, _, VK_R) | (false, _, VK_F5) => Some(Shortcut::Reload),
                 (true, false, VK_TAB) => Some(Shortcut::NextTab),
                 (true, true, VK_TAB) => Some(Shortcut::PrevTab),
+                (true, false, VK_D) => Some(Shortcut::Bookmark),
+                (true, false, VK_H) => Some(Shortcut::History),
+                (true, false, VK_J) => Some(Shortcut::Downloads),
+                (true, false, VK_F) => Some(Shortcut::Find),
+                (true, _, VK_OEM_PLUS) | (true, _, VK_ADD) => Some(Shortcut::ZoomIn),
+                (true, _, VK_OEM_MINUS) | (true, _, VK_SUBTRACT) => Some(Shortcut::ZoomOut),
+                (true, _, 0x30) => Some(Shortcut::ZoomReset),
                 (true, _, 0x31..=0x39) => Some(Shortcut::TabIndex((vk - 0x31) as usize)),
                 _ => None,
             }
@@ -1378,8 +1895,132 @@ mod imp {
         dir.join(file_name)
     }
 
+    // --- Operasi unduhan berjalan (milestone 5) ---
+    // Objek COM hanya hidup di thread UI; shell memerintah
+    // jeda/lanjut/batal lewat download_pause/resume/cancel.
+    thread_local! {
+        static DOWNLOAD_OPERATIONS: RefCell<
+            std::collections::HashMap<u64, ICoreWebView2DownloadOperation>,
+        > = RefCell::new(std::collections::HashMap::new());
+    }
+
+    fn next_download_id() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn download_operation(
+        download_id: u64,
+        action: &str,
+        apply: impl FnOnce(&ICoreWebView2DownloadOperation) -> windows::core::Result<()>,
+    ) -> std::result::Result<(), String> {
+        let operation =
+            DOWNLOAD_OPERATIONS.with(|operations| operations.borrow().get(&download_id).cloned());
+        match operation {
+            Some(operation) => {
+                apply(&operation).map_err(|e| format!("{action} unduhan gagal: {e}"))
+            }
+            None => Err(format!(
+                "{action} unduhan gagal: operasi unduhan sudah tidak ada (selesai/dibatalkan)"
+            )),
+        }
+    }
+
+    /// Nama alasan terputus unduhan yang terbaca manusia
+    /// (COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON).
+    fn interrupt_reason_name(code: i32) -> String {
+        let name = match code {
+            0 => return String::new(),
+            1 => "berkas gagal ditulis",
+            2 => "akses berkas ditolak",
+            3 => "ruang penyimpanan tidak cukup",
+            4 => "nama berkas terlalu panjang",
+            5 => "berkas terlalu besar",
+            6 => "berkas terdeteksi berbahaya",
+            7 => "kesalahan sementara berkas",
+            8 => "berkas diblokir kebijakan",
+            9 => "pemeriksaan keamanan berkas gagal",
+            10 => "berkas terlalu pendek",
+            11 => "hash berkas tidak cocok",
+            12 => "kegagalan jaringan",
+            13 => "jaringan timeout",
+            14 => "jaringan terputus",
+            15 => "server tidak terjangkau",
+            16 => "permintaan jaringan tidak sah",
+            17 => "server gagal",
+            18 => "server tidak mendukung lanjut unduhan",
+            19 => "konten server tidak sah",
+            20 => "server meminta otorisasi (401)",
+            21 => "sertifikat server bermasalah",
+            22 => "akses server ditolak (403)",
+            23 => "respons server tidak terduga",
+            24 => "ukuran konten server tidak cocok",
+            25 => "pengalihan lintas asal ditolak",
+            26 => "dibatalkan pengguna",
+            27 => "aplikasi ditutup",
+            28 => "dijeda pengguna",
+            29 => "proses unduhan crash",
+            _ => "penyebab tidak dikenal",
+        };
+        format!("{name} (kode {code})")
+    }
+
+    /// Baca keadaan operasi unduhan jadi event progres shell.
+    fn emit_download_progress(
+        download_id: u64,
+        operation: &ICoreWebView2DownloadOperation,
+        tx: &EventTx,
+        ctx: &egui::Context,
+    ) {
+        unsafe {
+            let mut received: i64 = 0;
+            let _ = operation.BytesReceived(&mut received);
+            let mut total: i64 = -1;
+            let _ = operation.TotalBytesToReceive(&mut total);
+            let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+            let _ = operation.State(&mut state);
+            let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+            let _ = operation.InterruptReason(&mut reason);
+            // COREWEBVIEW2_DOWNLOAD_STATE: 0 berjalan,
+            // 1 terputus, 2 selesai. Terputus karena dijeda
+            // pengguna (alasan 28) tampil sebagai dijeda;
+            // dibatalkan pengguna (26) sebagai dibatalkan.
+            let status = match (state.0, reason.0) {
+                (2, _) => crate::daily::DownloadStatus::Completed,
+                (1, 26) => crate::daily::DownloadStatus::Canceled,
+                (1, 28) => crate::daily::DownloadStatus::Paused,
+                (1, _) => crate::daily::DownloadStatus::Interrupted,
+                _ => crate::daily::DownloadStatus::Running,
+            };
+            if matches!(
+                status,
+                crate::daily::DownloadStatus::Completed | crate::daily::DownloadStatus::Canceled
+            ) {
+                // Operasi selesai tidak perlu disimpan; yang
+                // dijeda/terputus tetap disimpan agar bisa
+                // dilanjutkan dari panel.
+                DOWNLOAD_OPERATIONS.with(|operations| {
+                    operations.borrow_mut().remove(&download_id);
+                });
+            }
+            emit(
+                tx,
+                ctx,
+                WebEvent::DownloadProgress {
+                    download_id,
+                    received_bytes: received.max(0) as u64,
+                    total_bytes: if total > 0 { Some(total as u64) } else { None },
+                    status,
+                    interrupt_reason: interrupt_reason_name(reason.0),
+                },
+            );
+        }
+    }
+
     fn handle_download_start(
         id: u64,
+        private: bool,
         args: &ICoreWebView2DownloadStartingEventArgs,
         tx: &EventTx,
         ctx: &egui::Context,
@@ -1407,40 +2048,72 @@ mod imp {
                 .unwrap_or_else(|| "unduhan".to_string());
             let dir = downloads_dir();
             let _ = std::fs::create_dir_all(&dir);
+            // Nama bentrok tidak menimpa diam-diam: "nama (1).ext".
             let target = unique_path(&dir, &file_name);
+            let final_name = target
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| file_name.clone());
             let target_wide = wide(&target.to_string_lossy());
             args.SetResultFilePath(PCWSTR::from_raw(target_wide.as_ptr()))
                 .map_err(|e| format!("gagal menentukan tujuan unduhan: {e}"))?;
-            // Sembunyikan dialog unduhan bawaan; status dicatat di log.
+            // Sembunyikan dialog unduhan bawaan; panel unduhan
+            // YukiSurf yang menampilkan progresnya.
             let _ = args.SetHandled(true);
+            let download_id = next_download_id();
+            DOWNLOAD_OPERATIONS.with(|operations| {
+                operations
+                    .borrow_mut()
+                    .insert(download_id, operation.clone());
+            });
+            let mut total: i64 = -1;
+            let _ = operation.TotalBytesToReceive(&mut total);
             emit(
                 tx,
                 ctx,
-                WebEvent::Download {
-                    id,
-                    message: format!("Unduhan dimulai: {uri} -> {}", target.display()),
+                WebEvent::DownloadStarted {
+                    download_id,
+                    tab_id: id,
+                    file_name: final_name,
+                    source_url: uri,
+                    target_path: target.display().to_string(),
+                    total_bytes: if total > 0 { Some(total as u64) } else { None },
+                    private,
                 },
             );
-            let (tx2, ctx2) = (tx.clone(), ctx.clone());
-            let target_text = target.display().to_string();
-            let handler = StateChangedEventHandler::create(Box::new(move |operation, _| {
-                if let Some(operation) = operation {
-                    let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
-                    if operation.State(&mut state).is_ok() {
-                        let message = match state.0 {
-                            2 => Some(format!("Unduhan selesai: {target_text}")),
-                            1 => Some(format!("Unduhan terputus: {target_text}")),
-                            _ => None,
-                        };
-                        if let Some(message) = message {
-                            emit(&tx2, &ctx2, WebEvent::Download { id, message });
+            // Progres byte: diredam 250ms agar unduhan cepat
+            // tidak membanjiri shell; perubahan keadaan selalu
+            // diteruskan seketika.
+            let last_emit = Rc::new(std::cell::Cell::new(
+                std::time::Instant::now() - std::time::Duration::from_secs(1),
+            ));
+            {
+                let (tx2, ctx2) = (tx.clone(), ctx.clone());
+                let last_emit = last_emit.clone();
+                let handler =
+                    BytesReceivedChangedEventHandler::create(Box::new(move |operation, _| {
+                        if last_emit.get().elapsed() >= std::time::Duration::from_millis(250) {
+                            last_emit.set(std::time::Instant::now());
+                            if let Some(operation) = operation {
+                                emit_download_progress(download_id, &operation, &tx2, &ctx2);
+                            }
                         }
+                        Ok(())
+                    }));
+                let mut token: i64 = 0;
+                let _ = operation.add_BytesReceivedChanged(&handler, &mut token);
+            }
+            {
+                let (tx2, ctx2) = (tx.clone(), ctx.clone());
+                let handler = StateChangedEventHandler::create(Box::new(move |operation, _| {
+                    if let Some(operation) = operation {
+                        emit_download_progress(download_id, &operation, &tx2, &ctx2);
                     }
-                }
-                Ok(())
-            }));
-            let mut token: i64 = 0;
-            let _ = operation.add_StateChanged(&handler, &mut token);
+                    Ok(())
+                }));
+                let mut token: i64 = 0;
+                let _ = operation.add_StateChanged(&handler, &mut token);
+            }
             Ok(())
         }
     }

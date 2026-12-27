@@ -13,6 +13,15 @@ use crate::adblock::{
     ListState, ListStatus, PrepareOptions, LISTS, SCRIPTLET_SOURCES,
 };
 use crate::address::{fallback_title, resolve_input, SearchEngine, NEW_TAB_URL};
+use crate::daily::{
+    address_suggestions, bookmark_add, bookmark_find, bookmark_remove, bookmark_rename,
+    bookmark_search, download_percent, download_progress_text, download_speed_bps,
+    downloads_to_persist, find_count_label, format_bytes, history_record, history_search,
+    history_update_title, inherit_private, log_tab_label, private_session_ended,
+    should_persist_permission, should_persist_session_tab, should_persist_zoom,
+    should_record_history, zoom_in, zoom_out, Bookmark, BookmarkAdd, DownloadRecord,
+    DownloadStatus, HistoryEntry, Suggestion, SUGGESTION_LIMIT,
+};
 use crate::freeze::{
     compute_state, decide_tab, foreground_info, normalize_trigger, parse_media_control_result,
     parse_media_info, running_triggers, trigger_matches, AudioDebounce, AudioTransition,
@@ -163,6 +172,12 @@ struct Tab {
     id: u64,
     url: String,
     title: String,
+    /// Tab privat (milestone 5): profil InPrivate WebView2,
+    /// tidak dicatat history/sesi/zoom persisten/izin persisten,
+    /// judul/URL disamarkan di log.
+    private: bool,
+    /// Zoom halaman saat ini dalam persen (100 = normal).
+    zoom_percent: u32,
     loading: bool,
     can_back: bool,
     can_forward: bool,
@@ -210,6 +225,8 @@ impl Tab {
                 title
             },
             url,
+            private: false,
+            zoom_percent: 100,
             loading: false,
             can_back: false,
             can_forward: false,
@@ -246,6 +263,9 @@ enum Panel {
     None,
     Settings,
     Adblock,
+    Bookmarks,
+    History,
+    Downloads,
 }
 
 enum RuntimeState {
@@ -320,6 +340,33 @@ pub struct YukiSurfApp {
     toolbar: ToolbarAutoHide,
     toolbar_height: f32,
     toolbar_epoch: Instant,
+    // Fitur harian + profil privat (milestone 5).
+    bookmarks: Vec<Bookmark>,
+    history: Vec<HistoryEntry>,
+    downloads: Vec<DownloadRecord>,
+    /// Kecepatan unduhan berjalan: download_id -> (byte terakhir,
+    /// waktu, kecepatan bps terakhir).
+    download_speeds: std::collections::HashMap<u64, (u64, Instant, Option<f64>)>,
+    bookmark_search: String,
+    history_search: String,
+    /// Edit bookmark terbuka: (url, nama baru).
+    bookmark_edit: Option<(String, String)>,
+    /// Konfirmasi hapus semua history menunggu jawaban.
+    history_clear_confirm: bool,
+    /// Saran alamat terpilih dengan keyboard (None = belum).
+    suggestion_index: Option<usize>,
+    /// Saran alamat disembunyikan Esc sampai teks berubah.
+    suggestions_dismissed_for: Option<String>,
+    find_open: bool,
+    find_text: String,
+    find_active: Option<i32>,
+    find_count: i32,
+    find_error: Option<String>,
+    focus_find: bool,
+    /// Zoom sesi tab privat per host (tidak persisten).
+    private_zoom_by_host: std::collections::HashMap<String, u32>,
+    /// Context egui terakhir, untuk event find dari shortcut.
+    ctx: egui::Context,
 }
 
 /// Permintaan izin situs yang menunggu jawaban pengguna.
@@ -339,6 +386,21 @@ impl YukiSurfApp {
         let (store, notes) = Store::open();
         let (config, config_notes) = store.load_config();
         let (session, session_notes) = store.load_session();
+        let (bookmarks, bookmark_notes) = store.load_bookmarks();
+        let (history, history_notes) = store.load_history();
+        let (mut downloads, download_notes) = store.load_downloads();
+        // Unduhan yang tercatat "berjalan/dijeda" dari sesi lalu
+        // tidak benar-benar berjalan lagi setelah restart:
+        // tampilkan jujur sebagai terputus.
+        for download in downloads.iter_mut() {
+            if download.status.is_active() {
+                download.status = DownloadStatus::Interrupted;
+                if download.interrupt_reason.is_empty() {
+                    download.interrupt_reason =
+                        "aplikasi ditutup saat unduhan berjalan".to_string();
+                }
+            }
+        }
         let (tx, rx) = mpsc::channel();
         let adblock = Arc::new(AdblockShared::new(
             config.adblock_enabled,
@@ -420,8 +482,33 @@ impl YukiSurfApp {
             toolbar: ToolbarAutoHide::default(),
             toolbar_height: 78.0,
             toolbar_epoch: Instant::now(),
+            bookmarks,
+            history,
+            downloads,
+            download_speeds: std::collections::HashMap::new(),
+            bookmark_search: String::new(),
+            history_search: String::new(),
+            bookmark_edit: None,
+            history_clear_confirm: false,
+            suggestion_index: None,
+            suggestions_dismissed_for: None,
+            find_open: false,
+            find_text: String::new(),
+            find_active: None,
+            find_count: 0,
+            find_error: None,
+            focus_find: false,
+            private_zoom_by_host: std::collections::HashMap::new(),
+            ctx: cc.egui_ctx.clone(),
         };
-        for note in notes.into_iter().chain(config_notes).chain(session_notes) {
+        for note in notes
+            .into_iter()
+            .chain(config_notes)
+            .chain(session_notes)
+            .chain(bookmark_notes)
+            .chain(history_notes)
+            .chain(download_notes)
+        {
             app.log_line(note);
         }
         app.log_line(format!(
@@ -786,7 +873,7 @@ impl YukiSurfApp {
             return;
         };
         tab.playing_audio = tab.audio_debounce.stable_playing();
-        let title = tab.title.clone();
+        let title = log_tab_label(tab.private, &tab.title);
         let id = tab.id;
         match transition {
             AudioTransition::Started => {
@@ -833,7 +920,7 @@ impl YukiSurfApp {
                 return;
             }
         }
-        let title = tab.title.clone();
+        let title = log_tab_label(tab.private, &tab.title);
         tab.frozen = true;
         tab.freeze_reason = Some(reason);
         tab.suspend_pending = true;
@@ -859,7 +946,7 @@ impl YukiSurfApp {
         if !tab.frozen && !tab.suspend_pending {
             return;
         }
-        let title = tab.title.clone();
+        let title = log_tab_label(tab.private, &tab.title);
         tab.frozen = false;
         tab.freeze_reason = None;
         tab.suspend_pending = false;
@@ -1017,7 +1104,7 @@ impl YukiSurfApp {
             ));
             return;
         };
-        let title = self.tabs[index].title.clone();
+        let title = self.tab_log_label(index);
         if self.tabs[index].frozen {
             self.resume_tab(index, "aksi media");
         }
@@ -1195,6 +1282,38 @@ impl YukiSurfApp {
         }
     }
 
+    fn save_bookmarks(&mut self) {
+        if let Err(e) = self.store.save_bookmarks(&self.bookmarks) {
+            self.log_line(format!("Gagal menyimpan bookmark: {e}"));
+        }
+    }
+
+    fn save_history(&mut self) {
+        if let Err(e) = self.store.save_history(&self.history) {
+            self.log_line(format!("Gagal menyimpan history: {e}"));
+        }
+    }
+
+    fn save_downloads(&mut self) {
+        // Unduhan privat tidak pernah masuk berkas riwayat.
+        let persisted = downloads_to_persist(&self.downloads);
+        if let Err(e) = self.store.save_downloads(&persisted) {
+            self.log_line(format!("Gagal menyimpan riwayat unduhan: {e}"));
+        }
+    }
+
+    fn private_tab_count(&self) -> usize {
+        self.tabs.iter().filter(|t| t.private).count()
+    }
+
+    /// Label tab aman untuk log (judul privat disamarkan).
+    fn tab_log_label(&self, index: usize) -> String {
+        self.tabs
+            .get(index)
+            .map(|t| log_tab_label(t.private, &t.title))
+            .unwrap_or_else(|| "tab".to_string())
+    }
+
     fn mark_session_dirty(&mut self) {
         if self.session_dirty_since.is_none() {
             self.session_dirty_since = Some(Instant::now());
@@ -1202,22 +1321,37 @@ impl YukiSurfApp {
     }
 
     fn save_session(&mut self) {
-        let session = Session {
-            tabs: self
-                .tabs
-                .iter()
-                .map(|t| SessionTab {
-                    url: if t.is_new_tab() {
-                        String::new()
-                    } else {
-                        t.url.clone()
-                    },
-                    title: t.title.clone(),
-                    no_freeze: t.pinned_no_freeze,
-                })
-                .collect(),
-            active: self.active,
-        };
+        // Tab privat tidak dipulihkan setelah restart/update:
+        // tidak ditulis ke session.json sama sekali, dan indeks
+        // aktif dipetakan ke daftar tab biasa yang tersisa.
+        let mut active = 0usize;
+        let mut tabs: Vec<SessionTab> = Vec::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if !should_persist_session_tab(tab.private) {
+                continue;
+            }
+            if index <= self.active {
+                active = tabs.len();
+            }
+            tabs.push(SessionTab {
+                url: if tab.is_new_tab() {
+                    String::new()
+                } else {
+                    tab.url.clone()
+                },
+                title: tab.title.clone(),
+                no_freeze: tab.pinned_no_freeze,
+            });
+        }
+        if tabs.is_empty() {
+            tabs.push(SessionTab {
+                url: String::new(),
+                title: "Tab baru".to_string(),
+                no_freeze: false,
+            });
+            active = 0;
+        }
+        let session = Session { tabs, active };
         if let Err(e) = self.store.save_session(&session) {
             self.log_line(format!("Gagal menyimpan sesi: {e}"));
         }
@@ -1248,9 +1382,12 @@ impl YukiSurfApp {
             return false;
         };
         let id = self.tabs[index].id;
+        let private = self.tabs[index].private;
         // Controller dibuat kosong; navigasi dilakukan pemanggil supaya
         // urutan handler terpasang dulu sebelum halaman dimuat.
-        match engine.create_tab(id, "") {
+        // Tab privat memakai profil InPrivate WebView2; kegagalan
+        // runtime dicatat jelas dan tab tidak jadi tab biasa.
+        match engine.create_tab(id, "", private) {
             Ok(view) => {
                 self.tabs[index].view = Some(view);
                 self.tabs[index].last_visible = false;
@@ -1258,7 +1395,11 @@ impl YukiSurfApp {
                 true
             }
             Err(e) => {
-                self.log_line(format!("Gagal membuat tab web: {e}"));
+                self.log_line(if private {
+                    format!("Gagal membuat tab privat: {e}")
+                } else {
+                    format!("Gagal membuat tab web: {e}")
+                });
                 false
             }
         }
@@ -1275,6 +1416,8 @@ impl YukiSurfApp {
             if let Some(previous) = self.tabs.get_mut(self.active) {
                 previous.last_active_at = Instant::now();
             }
+            // Bar find milik tab lama; tutup saat pindah tab.
+            self.close_find();
         }
         self.active = index;
         if self.tabs[index].frozen {
@@ -1282,6 +1425,7 @@ impl YukiSurfApp {
         }
         self.tabs[index].last_active_at = Instant::now();
         self.panel = Panel::None;
+        self.suggestion_index = None;
         self.sync_address_text();
         self.mark_session_dirty();
         let needs_load = !self.tabs[index].is_new_tab() && self.tabs[index].view.is_none();
@@ -1299,6 +1443,22 @@ impl YukiSurfApp {
     }
 
     fn new_tab(&mut self, url: Option<String>) {
+        self.new_tab_inner(url, false);
+    }
+
+    /// Tab privat baru (Ctrl+Shift+N / tombol Privat): profil
+    /// InPrivate terpisah, tidak dicatat history/sesi.
+    fn new_private_tab(&mut self) {
+        self.reveal_toolbar();
+        self.new_tab_inner(None, true);
+        self.log_line(
+            "Tab privat dibuka. Kunjungan privat tidak dicatat ke history/sesi; \
+             profil privat dibersihkan saat tab privat terakhir ditutup."
+                .to_string(),
+        );
+    }
+
+    fn new_tab_inner(&mut self, url: Option<String>, private: bool) {
         // Tab website baru (mis. jendela baru dari halaman):
         // toolbar muncul sebentar supaya konteks tab terlihat.
         if url.as_deref().map(|u| !u.is_empty()).unwrap_or(false) {
@@ -1307,7 +1467,12 @@ impl YukiSurfApp {
         let id = self.alloc_id();
         let url = url.unwrap_or_default();
         let is_empty = url.is_empty();
-        self.tabs.push(Tab::new(id, url, String::new()));
+        let mut tab = Tab::new(id, url, String::new());
+        tab.private = private;
+        if private && is_empty {
+            tab.title = "Tab privat".to_string();
+        }
+        self.tabs.push(tab);
         let index = self.tabs.len() - 1;
         self.activate(index, !is_empty);
         if is_empty {
@@ -1323,8 +1488,20 @@ impl YukiSurfApp {
         if self.media_tab_id == Some(self.tabs[index].id) {
             self.media_tab_id = None;
         }
-        // Drop TabView menutup controller WebView2-nya.
+        let private_before = self.private_tab_count();
+        // Drop TabView menutup controller WebView2-nya. Controller
+        // privat terakhir yang ditutup membuat WebView2 membersihkan
+        // profil InPrivate-nya.
         self.tabs.remove(index);
+        let private_after = self.private_tab_count();
+        if private_session_ended(private_before, private_after) {
+            self.adblock.clear_private_permissions();
+            self.private_zoom_by_host.clear();
+            self.log_line(
+                "Tab privat terakhir ditutup; profil privat dan keputusan izin sesi privat dibersihkan."
+                    .to_string(),
+            );
+        }
         if self.tabs.is_empty() {
             let id = self.alloc_id();
             self.tabs.push(Tab::new(id, String::new(), String::new()));
@@ -1359,17 +1536,27 @@ impl YukiSurfApp {
             self.resume_tab(index, "navigasi baru");
         }
         if !self.ensure_view(index) {
-            self.log_line(format!("Navigasi ditunda, mesin web belum siap: {url}"));
+            if self.tabs[index].private {
+                self.log_line("Navigasi tab privat ditunda, mesin web belum siap.".to_string());
+            } else {
+                self.log_line(format!("Navigasi ditunda, mesin web belum siap: {url}"));
+            }
             return;
         }
+        let private = self.tabs[index].private;
         let tab = &mut self.tabs[index];
         tab.url = url.to_string();
         tab.loading = true;
-        if let Some(view) = tab.view.as_ref() {
-            if let Err(e) = view.navigate(url) {
-                self.log_line(format!("Gagal navigasi: {e}"));
-            }
+        let navigate_error = tab.view.as_ref().and_then(|view| view.navigate(url).err());
+        if let Some(e) = navigate_error {
+            self.log_line(if private {
+                format!("Gagal navigasi tab privat: {e}")
+            } else {
+                format!("Gagal navigasi: {e}")
+            });
         }
+        // Zoom tersimpan per host diterapkan ke halaman tujuan.
+        self.apply_zoom_for_tab(index);
         if index == self.active {
             self.address_text = url.to_string();
         }
@@ -1385,7 +1572,11 @@ impl YukiSurfApp {
             let index = self.active;
             let tab = &mut self.tabs[index];
             tab.url = String::new();
-            tab.title = "Tab baru".to_string();
+            tab.title = if tab.private {
+                "Tab privat".to_string()
+            } else {
+                "Tab baru".to_string()
+            };
             tab.loading = false;
             self.address_text = String::new();
             self.focus_address = true;
@@ -1396,6 +1587,194 @@ impl YukiSurfApp {
         self.navigate_tab(index, &url);
         if let Some(view) = self.tabs[index].view.as_ref() {
             view.focus();
+        }
+    }
+
+    // --- Fitur harian milestone 5 ---
+
+    /// Zoom tersimpan untuk host tab ini (privat: sesi saja).
+    fn stored_zoom(&self, index: usize) -> u32 {
+        let Some(tab) = self.tabs.get(index) else {
+            return 100;
+        };
+        if tab.is_new_tab() {
+            return 100;
+        }
+        let host = host_of(&tab.url);
+        if host.is_empty() {
+            return 100;
+        }
+        if tab.private {
+            self.private_zoom_by_host.get(&host).copied().unwrap_or(100)
+        } else {
+            self.config
+                .zoom_by_host
+                .iter()
+                .find(|entry| entry.host == host)
+                .map(|entry| entry.percent)
+                .unwrap_or(100)
+        }
+    }
+
+    fn apply_zoom_for_tab(&mut self, index: usize) {
+        let percent = self.stored_zoom(index);
+        self.set_tab_zoom(index, percent, false);
+    }
+
+    /// Atur zoom tab; `remember` menyimpan per host (biasa:
+    /// config persisten; privat: memori sesi saja).
+    fn set_tab_zoom(&mut self, index: usize, percent: u32, remember: bool) {
+        let percent = percent.clamp(25, 500);
+        let (private, host, changed) = match self.tabs.get(index) {
+            Some(tab) => (tab.private, host_of(&tab.url), tab.zoom_percent != percent),
+            None => return,
+        };
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.zoom_percent = percent;
+            if let Some(view) = tab.view.as_ref() {
+                if let Err(e) = view.set_zoom(percent) {
+                    self.log_line(format!("Zoom gagal diterapkan: {e}"));
+                }
+            }
+        }
+        if remember && !host.is_empty() {
+            if should_persist_zoom(private) {
+                self.config.zoom_by_host.retain(|entry| entry.host != host);
+                if percent != 100 {
+                    self.config.zoom_by_host.push(crate::store::ZoomEntry {
+                        host: host.clone(),
+                        percent,
+                    });
+                }
+                self.save_config();
+            } else {
+                if percent == 100 {
+                    self.private_zoom_by_host.remove(&host);
+                } else {
+                    self.private_zoom_by_host.insert(host, percent);
+                }
+            }
+        }
+        if changed && remember {
+            self.log_line(format!("Zoom halaman: {percent}%."));
+        }
+    }
+
+    fn zoom_active(&mut self, action: Shortcut) {
+        let index = self.active;
+        if self.tabs.get(index).map(|t| t.is_new_tab()).unwrap_or(true) {
+            return;
+        }
+        self.reveal_toolbar();
+        let current = self.tabs[index].zoom_percent;
+        let percent = match action {
+            Shortcut::ZoomIn => zoom_in(current),
+            Shortcut::ZoomOut => zoom_out(current),
+            _ => 100,
+        };
+        self.set_tab_zoom(index, percent, true);
+    }
+
+    /// Ctrl+D / bintang: tambah bookmark, atau buka edit bila
+    /// halaman sudah dibookmark. Dari tab privat hanya tindakan
+    /// eksplisit ini yang menyimpan (dicatat di log tanpa URL).
+    fn toggle_bookmark_active(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if tab.is_new_tab() || tab.url.trim().is_empty() {
+            return;
+        }
+        let (url, title, private) = (tab.url.clone(), tab.title.clone(), tab.private);
+        self.reveal_toolbar();
+        if let Some(existing) = bookmark_find(&self.bookmarks, &url) {
+            self.bookmark_edit = Some((url, existing.title.clone()));
+            self.panel = Panel::Bookmarks;
+            return;
+        }
+        match bookmark_add(&mut self.bookmarks, &url, &title, now_unix()) {
+            BookmarkAdd::Added => {
+                self.save_bookmarks();
+                self.log_line(if private {
+                    "Bookmark ditambah dari tab privat atas permintaan eksplisit pengguna."
+                        .to_string()
+                } else {
+                    format!("Bookmark ditambah: {title} ({url})")
+                });
+            }
+            BookmarkAdd::AlreadyExists => {}
+        }
+    }
+
+    fn open_find(&mut self) {
+        if self
+            .tabs
+            .get(self.active)
+            .map(|t| t.is_new_tab())
+            .unwrap_or(true)
+        {
+            return;
+        }
+        self.reveal_toolbar();
+        self.find_open = true;
+        self.focus_find = true;
+        if !self.find_text.trim().is_empty() {
+            self.run_find_start();
+        }
+    }
+
+    fn close_find(&mut self) {
+        if !self.find_open {
+            return;
+        }
+        self.find_open = false;
+        self.find_active = None;
+        self.find_count = 0;
+        self.find_error = None;
+        if let Some(tab) = self.tabs.get(self.active) {
+            if let Some(view) = tab.view.as_ref() {
+                view.find_stop();
+            }
+        }
+    }
+
+    fn run_find_start(&mut self) {
+        let term = self.find_text.clone();
+        self.find_error = None;
+        if let Some(tab) = self.tabs.get(self.active) {
+            if let Some(view) = tab.view.as_ref() {
+                let ctx = self.ctx.clone();
+                view.find_start(&term, &self.tx, &ctx);
+            }
+        }
+    }
+
+    fn find_step(&mut self, backwards: bool) {
+        if let Some(tab) = self.tabs.get(self.active) {
+            if let Some(view) = tab.view.as_ref() {
+                let ctx = self.ctx.clone();
+                if backwards {
+                    view.find_previous(&self.tx, &ctx);
+                } else {
+                    view.find_next(&self.tx, &ctx);
+                }
+            }
+        }
+    }
+
+    /// Catat kunjungan ke history bila diizinkan (bukan privat,
+    /// toggle mati, URL http/https). Dipakai NavigationCompleted
+    /// dan perubahan rute SPA.
+    fn record_history(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        if !should_record_history(tab.private, self.config.no_history, &tab.url) {
+            return;
+        }
+        let (url, title) = (tab.url.clone(), tab.title.clone());
+        if history_record(&mut self.history, &url, &title, now_unix()) {
+            self.save_history();
         }
     }
 
@@ -1467,6 +1846,28 @@ impl YukiSurfApp {
                     self.activate(i, true);
                 }
             }
+            Shortcut::Bookmark => self.toggle_bookmark_active(),
+            Shortcut::History => {
+                self.reveal_toolbar();
+                self.panel = if self.panel == Panel::History {
+                    Panel::None
+                } else {
+                    Panel::History
+                };
+            }
+            Shortcut::Downloads => {
+                self.reveal_toolbar();
+                self.panel = if self.panel == Panel::Downloads {
+                    Panel::None
+                } else {
+                    Panel::Downloads
+                };
+            }
+            Shortcut::Find => self.open_find(),
+            Shortcut::ZoomIn | Shortcut::ZoomOut | Shortcut::ZoomReset => {
+                self.zoom_active(shortcut)
+            }
+            Shortcut::PrivateTab => self.new_private_tab(),
         }
     }
 
@@ -1474,22 +1875,42 @@ impl YukiSurfApp {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 WebEvent::Title { id, title } => {
+                    let mut history_url = None;
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         if !title.trim().is_empty() {
-                            tab.title = title;
+                            tab.title = title.clone();
+                            if !tab.private {
+                                history_url = Some(tab.url.clone());
+                            }
                             self.mark_session_dirty();
+                        }
+                    }
+                    // Judul susulan memperbarui entri history yang
+                    // sudah tercatat; tidak membuat entri baru.
+                    if let Some(url) = history_url {
+                        if history_update_title(&mut self.history, &url, &title) {
+                            self.save_history();
                         }
                     }
                 }
                 WebEvent::Source { id, url } => {
                     let is_active = self.tabs.get(self.active).map(|t| t.id) == Some(id);
-                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                        if !url.is_empty() && url != "about:blank" {
+                    let mut changed_index = None;
+                    if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+                        let tab = &mut self.tabs[index];
+                        if !url.is_empty() && url != "about:blank" && tab.url != url {
                             tab.url = url.clone();
                             if tab.title.is_empty() {
                                 tab.title = fallback_title(&url);
                             }
+                            changed_index = Some(index);
                         }
+                    }
+                    if let Some(index) = changed_index {
+                        // Rute SPA baru: zoom host + history
+                        // (dedupe menjaga event dobel).
+                        self.apply_zoom_for_tab(index);
+                        self.record_history(index);
                     }
                     if is_active && !ctx.memory(|m| m.has_focus(self.address_id)) {
                         self.sync_address_text();
@@ -1518,21 +1939,35 @@ impl YukiSurfApp {
                 WebEvent::NavCompleted { id, success, error } => {
                     let mut url = String::new();
                     let mut blocked_summary = 0u64;
-                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    let mut private = false;
+                    let mut index_found = None;
+                    if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+                        let tab = &mut self.tabs[index];
                         tab.loading = false;
                         url = tab.url.clone();
+                        private = tab.private;
+                        index_found = Some(index);
                         if tab.blocked_count > tab.blocked_logged {
                             blocked_summary = tab.blocked_count;
                             tab.blocked_logged = tab.blocked_count;
                         }
                     }
-                    if blocked_summary > 0 {
+                    if blocked_summary > 0 && !private {
                         self.log_line(format!(
                             "Adblock: {blocked_summary} request diblokir di {}.",
                             host_of(&url)
                         ));
                     }
-                    if !success {
+                    if success {
+                        if let Some(index) = index_found {
+                            self.record_history(index);
+                        }
+                    } else if private {
+                        self.log_line(format!(
+                            "Navigasi tab privat gagal ({})",
+                            error.unwrap_or_else(|| "penyebab tidak diketahui".to_string())
+                        ));
+                    } else {
                         self.log_line(format!(
                             "Navigasi gagal: {url} ({})",
                             error.unwrap_or_else(|| "penyebab tidak diketahui".to_string())
@@ -1549,12 +1984,36 @@ impl YukiSurfApp {
                         tab.can_forward = can_forward;
                     }
                 }
-                WebEvent::NewWindow { url } => {
-                    self.log_line(format!("Jendela baru dibuka sebagai tab: {url}"));
-                    self.new_tab(Some(url));
+                WebEvent::NewWindow { id, url } => {
+                    // Tab baru mewarisi sifat privat tab sumber.
+                    let private = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map(|t| inherit_private(t.private))
+                        .unwrap_or(false);
+                    if private {
+                        self.log_line(
+                            "Jendela baru dari tab privat dibuka sebagai tab privat.".to_string(),
+                        );
+                        self.new_tab_inner(Some(url), true);
+                    } else {
+                        self.log_line(format!("Jendela baru dibuka sebagai tab: {url}"));
+                        self.new_tab(Some(url));
+                    }
                 }
-                WebEvent::PermissionDenied { kind, uri, .. } => {
-                    self.log_line(format!("Izin ditolak: {kind} diminta {uri}"));
+                WebEvent::PermissionDenied { id, kind, uri } => {
+                    let private = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map(|t| t.private)
+                        .unwrap_or(false);
+                    if private {
+                        self.log_line(format!("Izin ditolak di tab privat: {kind}"));
+                    } else {
+                        self.log_line(format!("Izin ditolak: {kind} diminta {uri}"));
+                    }
                 }
                 WebEvent::PermissionRequest {
                     id,
@@ -1564,9 +2023,21 @@ impl YukiSurfApp {
                     host,
                     uri,
                 } => {
-                    self.log_line(format!(
-                        "Situs {host} meminta izin {kind}; menunggu jawaban pengguna."
-                    ));
+                    let private = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map(|t| t.private)
+                        .unwrap_or(false);
+                    if private {
+                        self.log_line(format!(
+                            "Situs di tab privat meminta izin {kind}; menunggu jawaban pengguna."
+                        ));
+                    } else {
+                        self.log_line(format!(
+                            "Situs {host} meminta izin {kind}; menunggu jawaban pengguna."
+                        ));
+                    }
                     self.permission_queue.push(PendingPermission {
                         tab_id: id,
                         req_id,
@@ -1584,17 +2055,160 @@ impl YukiSurfApp {
                     ancestors,
                 } => {
                     let selector = build_picker_selector(&node, &ancestors);
-                    self.log_line(format!(
-                        "Element picker memilih {host}##{selector} (pratinjau tersembunyi)."
-                    ));
-                    self.picker_pending = Some((id, host, selector));
+                    let private = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map(|t| t.private)
+                        .unwrap_or(false);
+                    if private {
+                        // Aturan picker menyimpan host; dari tab
+                        // privat tidak disimpan sama sekali.
+                        self.log_line(
+                            "Element picker di tab privat tidak disimpan (aturan akan mencatat host privat)."
+                                .to_string(),
+                        );
+                        if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
+                            if let Some(view) = tab.view.as_ref() {
+                                view.picker_cleanup(true);
+                            }
+                        }
+                    } else {
+                        self.log_line(format!(
+                            "Element picker memilih {host}##{selector} (pratinjau tersembunyi)."
+                        ));
+                        self.picker_pending = Some((id, host, selector));
+                    }
                 }
                 WebEvent::PickerCancelled { .. } => {
                     self.log_line("Element picker dibatalkan (Esc).".to_string());
                     self.picker_pending = None;
                 }
-                WebEvent::Download { message, .. } => {
-                    self.log_line(message);
+                WebEvent::DownloadStarted {
+                    download_id,
+                    file_name,
+                    source_url,
+                    target_path,
+                    total_bytes,
+                    private,
+                    ..
+                } => {
+                    self.downloads.insert(
+                        0,
+                        DownloadRecord {
+                            id: download_id,
+                            file_name: file_name.clone(),
+                            source_url: source_url.clone(),
+                            target_path: target_path.clone(),
+                            total_bytes,
+                            received_bytes: 0,
+                            status: DownloadStatus::Running,
+                            started_unix: now_unix(),
+                            private,
+                            interrupt_reason: String::new(),
+                        },
+                    );
+                    self.download_speeds
+                        .insert(download_id, (0, Instant::now(), None));
+                    self.save_downloads();
+                    if private {
+                        self.log_line(format!(
+                            "Unduhan privat dimulai: {file_name} (berkas tersimpan di folder unduhan, alamat sumber tidak dicatat)."
+                        ));
+                    } else {
+                        self.log_line(format!("Unduhan dimulai: {source_url} -> {target_path}"));
+                    }
+                }
+                WebEvent::DownloadProgress {
+                    download_id,
+                    received_bytes,
+                    total_bytes,
+                    status,
+                    interrupt_reason,
+                } => {
+                    // Kecepatan dari selisih byte antar progres.
+                    if let Some((last_bytes, last_at, speed)) =
+                        self.download_speeds.get_mut(&download_id)
+                    {
+                        let elapsed = last_at.elapsed().as_secs_f64();
+                        if let Some(bps) = download_speed_bps(*last_bytes, received_bytes, elapsed)
+                        {
+                            *speed = Some(bps);
+                            *last_bytes = received_bytes;
+                            *last_at = Instant::now();
+                        }
+                    }
+                    let mut finished_log = None;
+                    if let Some(record) = self.downloads.iter_mut().find(|d| d.id == download_id) {
+                        let was_active = record.status.is_active();
+                        record.received_bytes = received_bytes;
+                        if total_bytes.is_some() {
+                            record.total_bytes = total_bytes;
+                        }
+                        record.status = status;
+                        if !interrupt_reason.is_empty() {
+                            record.interrupt_reason = interrupt_reason.clone();
+                        }
+                        if was_active && !status.is_active() {
+                            finished_log = Some(if record.private {
+                                format!("Unduhan privat {}: {}", status.label(), record.file_name)
+                            } else if status == DownloadStatus::Interrupted
+                                && !interrupt_reason.is_empty()
+                            {
+                                format!(
+                                    "Unduhan terputus: {} ({interrupt_reason})",
+                                    record.target_path
+                                )
+                            } else {
+                                format!("Unduhan {}: {}", status.label(), record.target_path)
+                            });
+                        }
+                    }
+                    if finished_log.is_some() {
+                        self.download_speeds.remove(&download_id);
+                        self.save_downloads();
+                    }
+                    if let Some(message) = finished_log {
+                        self.log_line(message);
+                    }
+                }
+                WebEvent::DownloadError {
+                    message, private, ..
+                } => {
+                    if private {
+                        self.log_line(format!("Unduhan privat gagal: {message}"));
+                    } else {
+                        self.log_line(message);
+                    }
+                }
+                WebEvent::FindResult {
+                    id,
+                    active,
+                    count,
+                    error,
+                } => {
+                    let is_active_tab = self.tabs.get(self.active).map(|t| t.id) == Some(id);
+                    if is_active_tab && self.find_open {
+                        self.find_active = active;
+                        self.find_count = count;
+                        if let Some(error) = error {
+                            self.find_error = Some(error.clone());
+                            self.log_line(format!("Find di halaman: {error}"));
+                        } else {
+                            self.find_error = None;
+                        }
+                    }
+                }
+                WebEvent::ZoomChanged { id, percent } => {
+                    if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+                        if self.tabs[index].zoom_percent != percent
+                            && !self.tabs[index].is_new_tab()
+                        {
+                            // Ctrl+roda di halaman: simpan per host
+                            // sama seperti shortcut zoom.
+                            self.set_tab_zoom(index, percent, true);
+                        }
+                    }
                 }
                 WebEvent::Favicon { id, png } => {
                     if let Ok(img) = image::load_from_memory(&png) {
@@ -1614,13 +2228,17 @@ impl YukiSurfApp {
                     }
                 }
                 WebEvent::ProcessFailed { id, kind } => {
-                    let url = self
+                    let (url, private) = self
                         .tabs
                         .iter()
                         .find(|t| t.id == id)
-                        .map(|t| t.url.clone())
+                        .map(|t| (t.url.clone(), t.private))
                         .unwrap_or_default();
-                    self.log_line(format!("Proses halaman gagal ({kind}): {url}"));
+                    if private {
+                        self.log_line(format!("Proses halaman tab privat gagal ({kind})."));
+                    } else {
+                        self.log_line(format!("Proses halaman gagal ({kind}): {url}"));
+                    }
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.loading = false;
                     }
@@ -1632,17 +2250,25 @@ impl YukiSurfApp {
                     url,
                     kind,
                 } => {
+                    let mut private = false;
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.blocked_count += 1;
+                        private = tab.private;
                     }
                     self.blocked_total_session += 1;
-                    self.blocked_log_line(&source_host, &url, &kind);
+                    // Log diblokir memuat URL: tab privat hanya
+                    // dihitung, tidak dicatat barisnya.
+                    if !private {
+                        self.blocked_log_line(&source_host, &url, &kind);
+                    }
                 }
                 WebEvent::Scriptlets { id, host, names } => {
+                    let mut private = false;
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.scriptlet_names = names.clone();
+                        private = tab.private;
                     }
-                    if !names.is_empty() {
+                    if !names.is_empty() && !private {
                         self.log_line(format!(
                             "Scriptlet adblock di {host}: {} diterapkan ({}).",
                             names.len(),
@@ -1659,7 +2285,7 @@ impl YukiSurfApp {
                     let mut message = None;
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.suspend_pending = false;
-                        let title = tab.title.clone();
+                        let title = log_tab_label(tab.private, &tab.title);
                         if success {
                             message = Some(format!("Tab \"{title}\" beku (TrySuspend berhasil)."));
                         } else {
@@ -1690,7 +2316,7 @@ impl YukiSurfApp {
                                     tab.media_error_logged = true;
                                     message = Some(format!(
                                         "Polling mini player gagal untuk tab \"{}\": {e}",
-                                        tab.title
+                                        log_tab_label(tab.private, &tab.title)
                                     ));
                                 }
                             }
@@ -1705,7 +2331,7 @@ impl YukiSurfApp {
                         .tabs
                         .iter()
                         .find(|t| t.id == id)
-                        .map(|t| t.title.clone())
+                        .map(|t| log_tab_label(t.private, &t.title))
                         .unwrap_or_default();
                     match raw.and_then(|text| parse_media_control_result(&text)) {
                         Ok(result) if result.ok => {
@@ -1748,7 +2374,13 @@ impl YukiSurfApp {
             .as_ref()
             .map(|engine| engine.resolve_permission(pending.req_id, allow))
             .unwrap_or(false);
-        if remember {
+        let private = self
+            .tabs
+            .iter()
+            .find(|t| t.id == pending.tab_id)
+            .map(|t| t.private)
+            .unwrap_or(false);
+        if remember && should_persist_permission(private) {
             self.config
                 .site_permissions
                 .retain(|p| !(p.kind == pending.kind_code && host_matches(&pending.host, &p.host)));
@@ -1765,13 +2397,23 @@ impl YukiSurfApp {
                     .collect(),
             );
             self.save_config();
+        } else if remember && private {
+            // "Selalu" di tab privat hanya berlaku sesi privat.
+            self.adblock
+                .set_private_permission(&pending.host, pending.kind_code, allow);
         }
         self.log_line(format!(
             "Izin {} untuk {}: {}{}.{}",
             pending.kind,
-            pending.host,
+            if private {
+                "situs di tab privat".to_string()
+            } else {
+                pending.host.clone()
+            },
             if allow { "diizinkan" } else { "ditolak" },
-            if remember {
+            if remember && private {
+                " (selalu, sesi privat saja)"
+            } else if remember {
                 " (selalu, tersimpan)"
             } else {
                 " (sekali ini)"
@@ -1797,9 +2439,20 @@ impl YukiSurfApp {
             if let Some(engine) = self.engine.as_ref() {
                 engine.resolve_permission(pending.req_id, false);
             }
+            let private = self
+                .tabs
+                .iter()
+                .find(|t| t.id == pending.tab_id)
+                .map(|t| t.private)
+                .unwrap_or(false);
             self.log_line(format!(
                 "Izin {} untuk {} ditolak otomatis: panel tidak dijawab dalam 60 detik.",
-                pending.kind, pending.host
+                pending.kind,
+                if private {
+                    "situs di tab privat".to_string()
+                } else {
+                    pending.host.clone()
+                }
             ));
         }
     }
@@ -1873,6 +2526,22 @@ impl YukiSurfApp {
             let shift = i.modifiers.shift;
             if ctrl && shift && i.key_pressed(egui::Key::H) {
                 Some(Shortcut::ToggleToolbarLock)
+            } else if ctrl && shift && i.key_pressed(egui::Key::N) {
+                Some(Shortcut::PrivateTab)
+            } else if ctrl && i.key_pressed(egui::Key::D) {
+                Some(Shortcut::Bookmark)
+            } else if ctrl && i.key_pressed(egui::Key::H) {
+                Some(Shortcut::History)
+            } else if ctrl && i.key_pressed(egui::Key::J) {
+                Some(Shortcut::Downloads)
+            } else if ctrl && i.key_pressed(egui::Key::F) {
+                Some(Shortcut::Find)
+            } else if ctrl && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)) {
+                Some(Shortcut::ZoomIn)
+            } else if ctrl && i.key_pressed(egui::Key::Minus) {
+                Some(Shortcut::ZoomOut)
+            } else if ctrl && i.key_pressed(egui::Key::Num0) {
+                Some(Shortcut::ZoomReset)
             } else if ctrl && i.key_pressed(egui::Key::T) {
                 Some(Shortcut::NewTab)
             } else if ctrl && i.key_pressed(egui::Key::W) {
@@ -1926,7 +2595,7 @@ impl YukiSurfApp {
                     .tabs
                     .iter()
                     .any(|t| Some(t.id) == self.media_tab_id && t.media.is_some());
-            let reserved = if mini_visible { 678.0 } else { 308.0 };
+            let reserved = if mini_visible { 1010.0 } else { 640.0 };
             let tab_area = (ui.available_width() - reserved).max(160.0);
             let count = self.tabs.len().max(1) as f32;
             let tab_width = (tab_area / count).clamp(110.0, 210.0);
@@ -1942,7 +2611,14 @@ impl YukiSurfApp {
                     ui.horizontal(|ui| {
                         for (index, tab) in self.tabs.iter().enumerate() {
                             let is_active = index == self.active;
-                            let fill = if is_active {
+                            // Tab privat: isian indigo lebih gelap
+                            // + gembok + label Privat, tetap
+                            // Yukino Glass.
+                            let fill = if tab.private && is_active {
+                                egui::Color32::from_rgba_unmultiplied(88, 101, 242, 70)
+                            } else if tab.private {
+                                egui::Color32::from_rgba_unmultiplied(88, 101, 242, 30)
+                            } else if is_active {
                                 egui::Color32::from_rgba_unmultiplied(127, 212, 255, 55)
                             } else {
                                 egui::Color32::from_rgba_unmultiplied(127, 212, 255, 16)
@@ -2010,6 +2686,19 @@ impl YukiSurfApp {
                                             egui::Sense::hover(),
                                         );
                                         draw_pin(ui.painter(), rect, theme::ACCENT);
+                                    }
+                                    if tab.private {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(13.0, 14.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        draw_lock(ui.painter(), rect, theme::ACCENT);
+                                        ui.label(
+                                            egui::RichText::new("Privat")
+                                                .small()
+                                                .strong()
+                                                .color(theme::ACCENT),
+                                        );
                                     }
                                     let title = if tab.title.is_empty() {
                                         "Tab baru".to_string()
@@ -2109,6 +2798,60 @@ impl YukiSurfApp {
                 auto_hide.on_hover_text(
                     "Sembunyikan toolbar otomatis saat browsing; hover tepi atas jendela untuk memunculkan. Ctrl+Shift+H: kunci tampil/otomatis.",
                 );
+                // Fitur harian (milestone 5): panel bookmark,
+                // riwayat, unduhan, dan tab privat baru.
+                let active_downloads = self
+                    .downloads
+                    .iter()
+                    .filter(|d| d.status == DownloadStatus::Running)
+                    .count();
+                let downloads_label = if active_downloads > 0 {
+                    format!("Unduhan ({active_downloads})")
+                } else {
+                    "Unduhan".to_string()
+                };
+                if ui
+                    .selectable_label(self.panel == Panel::Downloads, downloads_label)
+                    .on_hover_text("Panel unduhan (Ctrl+J)")
+                    .clicked()
+                {
+                    self.panel = if self.panel == Panel::Downloads {
+                        Panel::None
+                    } else {
+                        Panel::Downloads
+                    };
+                }
+                if ui
+                    .selectable_label(self.panel == Panel::History, "Riwayat")
+                    .on_hover_text("Panel history (Ctrl+H)")
+                    .clicked()
+                {
+                    self.panel = if self.panel == Panel::History {
+                        Panel::None
+                    } else {
+                        Panel::History
+                    };
+                }
+                if ui
+                    .selectable_label(self.panel == Panel::Bookmarks, "Bookmark")
+                    .on_hover_text("Panel bookmark (Ctrl+D untuk menambah halaman ini)")
+                    .clicked()
+                {
+                    self.panel = if self.panel == Panel::Bookmarks {
+                        Panel::None
+                    } else {
+                        Panel::Bookmarks
+                    };
+                }
+                if ui
+                    .selectable_label(false, "Tab privat")
+                    .on_hover_text(
+                        "Tab privat baru (Ctrl+Shift+N): profil terpisah, tidak dicatat history/sesi",
+                    )
+                    .clicked()
+                {
+                    self.new_private_tab();
+                }
                 // Mini player (milestone 4): judul lagu/tab musik
                 // + prev/play-pause/next. Muncul hanya saat ada
                 // tab musik; klik judul melompat ke tabnya.
@@ -2202,7 +2945,7 @@ impl YukiSurfApp {
             if let Some(index) = pin_toggle {
                 if let Some(tab) = self.tabs.get_mut(index) {
                     tab.pinned_no_freeze = !tab.pinned_no_freeze;
-                    let title = tab.title.clone();
+                    let title = log_tab_label(tab.private, &tab.title);
                     let pinned = tab.pinned_no_freeze;
                     self.freeze_log_line(format!(
                         "Tab \"{title}\" {} ditandai jangan bekukan.",
@@ -2404,6 +3147,58 @@ impl YukiSurfApp {
                 }
                 response.on_hover_text(tooltip);
             }
+            // Bintang bookmark: terisi bila halaman sudah
+            // dibookmark; klik menambah atau membuka edit/hapus.
+            {
+                let bookmarked = !is_new_tab && bookmark_find(&self.bookmarks, &url).is_some();
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(26.0, 28.0), egui::Sense::click());
+                if response.hovered() {
+                    ui.painter().rect_filled(
+                        rect,
+                        egui::CornerRadius::same(8),
+                        egui::Color32::from_rgba_unmultiplied(127, 212, 255, 45),
+                    );
+                }
+                draw_star(
+                    ui.painter(),
+                    rect.shrink2(egui::vec2(5.0, 6.0)),
+                    if bookmarked {
+                        theme::ACCENT
+                    } else {
+                        theme::TEXT_DIM
+                    },
+                    bookmarked,
+                );
+                if response.clicked() && !is_new_tab {
+                    self.toggle_bookmark_active();
+                }
+                response.on_hover_text(if bookmarked {
+                    "Sudah dibookmark — klik untuk edit/hapus (Ctrl+D)"
+                } else {
+                    "Bookmark halaman ini (Ctrl+D)"
+                });
+            }
+            // Indikator zoom: klik = reset 100%.
+            {
+                let percent = self
+                    .tabs
+                    .get(self.active)
+                    .map(|t| t.zoom_percent)
+                    .unwrap_or(100);
+                if percent != 100
+                    && !is_new_tab
+                    && ui
+                        .selectable_label(true, format!("{percent}%"))
+                        .on_hover_text(
+                            "Zoom halaman — klik untuk kembali 100% (Ctrl+Plus/Ctrl+Minus/Ctrl+0)",
+                        )
+                        .clicked()
+                {
+                    let index = self.active;
+                    self.set_tab_zoom(index, 100, true);
+                }
+            }
             let response = ui.add_sized(
                 [ui.available_width(), 28.0],
                 egui::TextEdit::singleline(&mut self.address_text)
@@ -2421,30 +3216,217 @@ impl YukiSurfApp {
                 select_all_address(ui.ctx(), self.address_id, &self.address_text);
                 self.focus_address = false;
             }
-            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.address_suggestions_ui(ui, &response);
+            if response.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && !self.submit_selected_suggestion()
+            {
                 self.submit_address();
             }
             if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.sync_address_text();
-                if let Some(view) = self.tabs[self.active].view.as_ref() {
-                    view.focus();
+                if self.suggestion_index.is_some()
+                    || self.suggestions_dismissed_for.as_deref() != Some(self.address_text.as_str())
+                {
+                    // Esc pertama menutup saran; Esc berikutnya
+                    // mengembalikan alamat + fokus halaman.
+                    self.suggestions_dismissed_for = Some(self.address_text.clone());
+                    self.suggestion_index = None;
+                } else {
+                    self.sync_address_text();
+                    self.suggestions_dismissed_for = None;
+                    if let Some(view) = self.tabs[self.active].view.as_ref() {
+                        view.focus();
+                    }
                 }
             }
         });
     }
 
+    /// Saran alamat dari bookmark + history saat mengetik.
+    /// Keyboard atas/bawah memilih, Enter membuka pilihan.
+    fn current_suggestions(&self) -> Vec<Suggestion> {
+        if self.suggestions_dismissed_for.as_deref() == Some(self.address_text.as_str()) {
+            return Vec::new();
+        }
+        // Toggle "jangan simpan history": saran history tidak
+        // muncul, bookmark tetap.
+        let empty: Vec<HistoryEntry> = Vec::new();
+        let history = if self.config.no_history {
+            &empty
+        } else {
+            &self.history
+        };
+        address_suggestions(
+            &self.bookmarks,
+            history,
+            &self.address_text,
+            SUGGESTION_LIMIT,
+        )
+    }
+
+    fn submit_selected_suggestion(&mut self) -> bool {
+        let Some(index) = self.suggestion_index else {
+            return false;
+        };
+        let suggestions = self.current_suggestions();
+        let Some(suggestion) = suggestions.get(index) else {
+            return false;
+        };
+        let url = suggestion.url.clone();
+        self.suggestion_index = None;
+        self.suggestions_dismissed_for = None;
+        let tab_index = self.active;
+        self.navigate_tab(tab_index, &url);
+        if let Some(view) = self.tabs[tab_index].view.as_ref() {
+            view.focus();
+        }
+        true
+    }
+
+    fn address_suggestions_ui(&mut self, ui: &mut egui::Ui, response: &egui::Response) {
+        if !response.has_focus() {
+            return;
+        }
+        // Teks yang sama persis dengan URL tab aktif bukan
+        // ketikan pencarian; jangan tampilkan saran.
+        let current_url = self
+            .tabs
+            .get(self.active)
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        if self.address_text.trim().is_empty() || self.address_text == current_url {
+            self.suggestion_index = None;
+            return;
+        }
+        if response.changed() {
+            self.suggestion_index = None;
+            if self.suggestions_dismissed_for.as_deref() != Some(self.address_text.as_str()) {
+                self.suggestions_dismissed_for = None;
+            }
+        }
+        let suggestions = self.current_suggestions();
+        if suggestions.is_empty() {
+            self.suggestion_index = None;
+            return;
+        }
+        // Keyboard atas/bawah memilih saran.
+        let (down, up) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+            )
+        });
+        if down {
+            self.suggestion_index = Some(match self.suggestion_index {
+                None => 0,
+                Some(index) => (index + 1).min(suggestions.len() - 1),
+            });
+        } else if up {
+            self.suggestion_index = Some(match self.suggestion_index {
+                None | Some(0) => 0,
+                Some(index) => index - 1,
+            });
+        }
+        let mut clicked: Option<String> = None;
+        let pos = egui::pos2(response.rect.left(), response.rect.bottom() + 4.0);
+        egui::Area::new(egui::Id::unique("address-suggestions"))
+            .fixed_pos(pos)
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                theme::glass_card().show(ui, |ui| {
+                    ui.set_width(response.rect.width().max(280.0));
+                    for (index, suggestion) in suggestions.iter().enumerate() {
+                        let selected = self.suggestion_index == Some(index);
+                        let frame = egui::Frame::new()
+                            .fill(if selected {
+                                egui::Color32::from_rgba_unmultiplied(127, 212, 255, 55)
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            })
+                            .corner_radius(egui::CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(8, 4));
+                        let row = frame.show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if suggestion.bookmark {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(14.0, 14.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    draw_star(ui.painter(), rect, theme::ACCENT, true);
+                                } else {
+                                    ui.allocate_exact_size(
+                                        egui::vec2(14.0, 14.0),
+                                        egui::Sense::hover(),
+                                    );
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&suggestion.title).color(theme::TEXT),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.label(
+                                    egui::RichText::new(&suggestion.url)
+                                        .small()
+                                        .color(theme::TEXT_DIM),
+                                );
+                            });
+                        });
+                        if row.response.interact(egui::Sense::click()).clicked() {
+                            clicked = Some(suggestion.url.clone());
+                        }
+                    }
+                });
+            });
+        if let Some(url) = clicked {
+            self.suggestion_index = None;
+            self.suggestions_dismissed_for = None;
+            let tab_index = self.active;
+            self.navigate_tab(tab_index, &url);
+            if let Some(view) = self.tabs[tab_index].view.as_ref() {
+                view.focus();
+            }
+        }
+    }
+
     fn new_tab_page(&mut self, ui: &mut egui::Ui) {
+        let private = self
+            .tabs
+            .get(self.active)
+            .map(|t| t.private)
+            .unwrap_or(false);
         ui.vertical_centered(|ui| {
             ui.add_space(48.0);
             let (rect, _) = ui.allocate_exact_size(egui::vec2(54.0, 54.0), egui::Sense::hover());
-            theme::snowflake(ui.painter(), rect.center(), 24.0, theme::ACCENT);
+            if private {
+                draw_lock(ui.painter(), rect.shrink(8.0), theme::ACCENT);
+            } else {
+                theme::snowflake(ui.painter(), rect.center(), 24.0, theme::ACCENT);
+            }
             ui.label(
-                egui::RichText::new("YukiSurf")
+                egui::RichText::new(if private { "Tab privat" } else { "YukiSurf" })
                     .size(34.0)
                     .strong()
                     .color(theme::TEXT),
             );
-            ui.label(egui::RichText::new("Tenang, ringan, bebas gangguan.").color(theme::TEXT_DIM));
+            if private {
+                // Penjelasan jujur batas profil privat.
+                ui.add_sized(
+                    [560.0, 64.0],
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "Kunjungan di tab privat tidak dicatat ke history, tidak dipulihkan                              setelah aplikasi ditutup, dan cookie/login terpisah dari tab biasa.                              Profil privat dibersihkan saat tab privat terakhir ditutup.                              Yang tetap tersimpan hanya yang kamu pilih sendiri: bookmark                              (Ctrl+D) dan berkas unduhan. Situs dan penyedia jaringan tetap                              bisa melihat kunjunganmu.",
+                        )
+                        .color(theme::TEXT_DIM),
+                    )
+                    .wrap(),
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new("Tenang, ringan, bebas gangguan.")
+                        .color(theme::TEXT_DIM),
+                );
+            }
             ui.add_space(18.0);
             let width = (ui.available_width() * 0.62).clamp(320.0, 640.0);
             let response = ui.add_sized(
@@ -2467,8 +3449,11 @@ impl YukiSurfApp {
                 select_all_address(ui.ctx(), self.new_tab_address_id, &self.address_text);
                 self.focus_address = false;
             }
+            self.address_suggestions_ui(ui, &response);
             if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                self.submit_address();
+                if !self.submit_selected_suggestion() {
+                    self.submit_address();
+                }
                 return;
             }
             ui.add_space(20.0);
@@ -3409,6 +4394,20 @@ impl YukiSurfApp {
         {
             changed = true;
         }
+        if ui
+            .checkbox(
+                &mut self.config.no_history,
+                "Jangan simpan history (kunjungan tidak dicatat, saran history mati)",
+            )
+            .changed()
+        {
+            self.save_config();
+            self.log_line(if self.config.no_history {
+                "History tidak lagi disimpan; riwayat lama tetap ada sampai dihapus.".to_string()
+            } else {
+                "History kembali disimpan.".to_string()
+            });
+        }
         // Toolbar sembunyi otomatis (4.1): bawaan menyala atas
         // permintaan pemilik; kunci tampil hanya sesi ini.
         if ui
@@ -3467,11 +4466,18 @@ impl YukiSurfApp {
         // Kartu sempit (<380) kembali satu kolom.
         let shortcuts = [
             ("Ctrl+T", "tab baru"),
+            ("Ctrl+Shift+N", "tab privat baru"),
             ("Ctrl+W", "tutup tab"),
             ("Ctrl+L", "fokus address bar"),
             ("Ctrl+R / F5", "muat ulang halaman"),
             ("Ctrl+Tab", "tab berikutnya"),
             ("Ctrl+1\u{2026}9", "lompat ke tab"),
+            ("Ctrl+D", "bookmark halaman ini"),
+            ("Ctrl+H", "panel riwayat"),
+            ("Ctrl+J", "panel unduhan"),
+            ("Ctrl+F", "cari di halaman"),
+            ("Ctrl+Plus/Minus", "zoom halaman"),
+            ("Ctrl+0", "zoom kembali 100%"),
             ("Ctrl+Shift+H", "kunci toolbar tampil/otomatis"),
         ];
         let cell = |ui: &mut egui::Ui, cell_width: f32, keys: &str, action: &str| {
@@ -3635,8 +4641,579 @@ impl YukiSurfApp {
 
     /// Panel kecil perisai: status adblock situs aktif + toggle
     /// per situs (whitelist persisten, berlaku setelah muat ulang).
+    /// Kerangka panel fitur harian: kartu kaca padat mengisi
+    /// area konten, daftar scroll internal.
+    fn daily_panel_frame(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: &str,
+        content: impl FnOnce(&mut Self, &mut egui::Ui, f32),
+    ) {
+        let available = ui.available_size();
+        let width = (available.x - 32.0).clamp(320.0, 820.0);
+        let height = (available.y - 28.0).max(200.0);
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(((available.x - width) / 2.0).max(8.0));
+            theme::glass_card().show(ui, |ui| {
+                ui.set_width(width - 32.0);
+                ui.set_min_height(height - 32.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(title).strong().size(18.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Tutup (Esc)").clicked() {
+                            self.panel = Panel::None;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                content(self, ui, height - 90.0);
+            });
+        });
+    }
+
+    fn bookmarks_panel(&mut self, ui: &mut egui::Ui) {
+        self.daily_panel_frame(ui, "Bookmark", |app, ui, list_height| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Cari").color(theme::TEXT_DIM));
+                ui.add_sized(
+                    [ui.available_width(), 26.0],
+                    egui::TextEdit::singleline(&mut app.bookmark_search)
+                        .hint_text("Judul atau alamat bookmark"),
+                );
+            });
+            // Edit nama bookmark terbuka (dari bintang/Ctrl+D
+            // atau tombol Edit).
+            if let Some((url, name)) = app.bookmark_edit.clone() {
+                ui.add_space(6.0);
+                theme::glass_card().show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("Edit bookmark")
+                            .strong()
+                            .color(theme::ACCENT),
+                    );
+                    ui.label(
+                        egui::RichText::new(&url)
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                    let mut edited = name.clone();
+                    ui.add_sized(
+                        [ui.available_width(), 26.0],
+                        egui::TextEdit::singleline(&mut edited).hint_text("Nama bookmark"),
+                    );
+                    if edited != name {
+                        app.bookmark_edit = Some((url.clone(), edited.clone()));
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Simpan nama").clicked() {
+                            if bookmark_rename(&mut app.bookmarks, &url, &edited) {
+                                app.save_bookmarks();
+                                app.log_line("Nama bookmark diperbarui.".to_string());
+                                app.bookmark_edit = None;
+                            } else {
+                                app.log_line(
+                                    "Nama bookmark kosong ditolak; isi nama dulu."
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        if ui.button("Hapus bookmark").clicked() {
+                            if bookmark_remove(&mut app.bookmarks, &url) {
+                                app.save_bookmarks();
+                                app.log_line("Bookmark dihapus.".to_string());
+                            }
+                            app.bookmark_edit = None;
+                        }
+                        if ui.button("Batal").clicked() {
+                            app.bookmark_edit = None;
+                        }
+                    });
+                });
+            }
+            ui.add_space(6.0);
+            let query = app.bookmark_search.clone();
+            let rows: Vec<Bookmark> = bookmark_search(&app.bookmarks, &query)
+                .into_iter()
+                .cloned()
+                .collect();
+            if rows.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "Belum ada bookmark yang cocok. Tekan Ctrl+D atau bintang di toolbar untuk menambah halaman ini.",
+                    )
+                    .color(theme::TEXT_DIM),
+                );
+                return;
+            }
+            let mut open: Option<(String, bool)> = None;
+            let mut edit: Option<Bookmark> = None;
+            let mut remove: Option<String> = None;
+            egui::ScrollArea::vertical()
+                .id_salt("bookmark-list")
+                .max_height(list_height.max(120.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for bookmark in &rows {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(15.0, 15.0),
+                                egui::Sense::hover(),
+                            );
+                            draw_star(ui.painter(), rect, theme::ACCENT, true);
+                            let label = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&bookmark.title).color(theme::TEXT),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                            );
+                            if label.clicked() {
+                                let new_tab =
+                                    ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                                open = Some((bookmark.url.clone(), new_tab));
+                            }
+                            if label.middle_clicked() {
+                                open = Some((bookmark.url.clone(), true));
+                            }
+                            label.on_hover_text(format!(
+                                "{}\nKlik: buka di tab aktif. Ctrl+klik/klik tengah: tab baru.",
+                                bookmark.url
+                            ));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("Hapus").clicked() {
+                                        remove = Some(bookmark.url.clone());
+                                    }
+                                    if ui.small_button("Edit").clicked() {
+                                        edit = Some(bookmark.clone());
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(&bookmark.url)
+                                            .small()
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                },
+                            );
+                        });
+                        ui.separator();
+                    }
+                });
+            if let Some(bookmark) = edit {
+                app.bookmark_edit = Some((bookmark.url, bookmark.title));
+            }
+            if let Some(url) = remove {
+                if bookmark_remove(&mut app.bookmarks, &url) {
+                    app.save_bookmarks();
+                    app.log_line("Bookmark dihapus.".to_string());
+                }
+            }
+            if let Some((url, new_tab)) = open {
+                app.panel = Panel::None;
+                if new_tab {
+                    // Tab baru dari panel mewarisi sifat privat
+                    // tab aktif saat ini.
+                    let private = app
+                        .tabs
+                        .get(app.active)
+                        .map(|t| t.private)
+                        .unwrap_or(false);
+                    app.new_tab_inner(Some(url), private);
+                } else {
+                    let index = app.active;
+                    app.navigate_tab(index, &url);
+                    if let Some(view) = app.tabs[index].view.as_ref() {
+                        view.focus();
+                    }
+                }
+            }
+        });
+    }
+
+    fn history_panel(&mut self, ui: &mut egui::Ui) {
+        self.daily_panel_frame(ui, "Riwayat", |app, ui, list_height| {
+            if app.config.no_history {
+                ui.label(
+                    egui::RichText::new(
+                        "History tidak disimpan (toggle \"Jangan simpan history\" menyala di Pengaturan > Umum). Riwayat lama di bawah tetap ada sampai kamu hapus.",
+                    )
+                    .color(theme::WARN),
+                );
+                ui.add_space(4.0);
+            }
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Cari").color(theme::TEXT_DIM));
+                ui.add_sized(
+                    [ui.available_width() - 150.0, 26.0],
+                    egui::TextEdit::singleline(&mut app.history_search)
+                        .hint_text("Judul atau alamat riwayat"),
+                );
+                if app.history_clear_confirm {
+                    if ui.button("Ya, hapus semua").clicked() {
+                        app.history.clear();
+                        app.save_history();
+                        app.history_clear_confirm = false;
+                        app.log_line("Semua history dihapus atas permintaan pengguna.".to_string());
+                    }
+                    if ui.button("Batal").clicked() {
+                        app.history_clear_confirm = false;
+                    }
+                } else if ui.button("Hapus semua").clicked() {
+                    app.history_clear_confirm = true;
+                }
+            });
+            ui.add_space(6.0);
+            let query = app.history_search.clone();
+            let rows: Vec<HistoryEntry> = history_search(&app.history, &query)
+                .into_iter()
+                .cloned()
+                .collect();
+            if rows.is_empty() {
+                ui.label(
+                    egui::RichText::new("Belum ada riwayat yang cocok.")
+                        .color(theme::TEXT_DIM),
+                );
+                return;
+            }
+            let now = now_unix();
+            let mut open: Option<(String, bool)> = None;
+            let mut remove: Option<String> = None;
+            egui::ScrollArea::vertical()
+                .id_salt("history-list")
+                .max_height(list_height.max(120.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for entry in &rows {
+                        ui.horizontal(|ui| {
+                            let label = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&entry.title).color(theme::TEXT),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                            );
+                            if label.clicked() {
+                                let new_tab =
+                                    ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                                open = Some((entry.url.clone(), new_tab));
+                            }
+                            if label.middle_clicked() {
+                                open = Some((entry.url.clone(), true));
+                            }
+                            label.on_hover_text(format!(
+                                "{}\nKlik: buka di tab aktif. Ctrl+klik/klik tengah: tab baru.",
+                                entry.url
+                            ));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("Hapus").clicked() {
+                                        remove = Some(entry.url.clone());
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} · {}x",
+                                            relative_time_label(now - entry.last_unix),
+                                            entry.visits
+                                        ))
+                                        .small()
+                                        .color(theme::TEXT_DIM),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(&entry.url)
+                                            .small()
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                },
+                            );
+                        });
+                        ui.separator();
+                    }
+                });
+            if let Some(url) = remove {
+                app.history.retain(|entry| entry.url != url);
+                app.save_history();
+                app.log_line("Satu entri history dihapus.".to_string());
+            }
+            if let Some((url, new_tab)) = open {
+                app.panel = Panel::None;
+                if new_tab {
+                    let private = app
+                        .tabs
+                        .get(app.active)
+                        .map(|t| t.private)
+                        .unwrap_or(false);
+                    app.new_tab_inner(Some(url), private);
+                } else {
+                    let index = app.active;
+                    app.navigate_tab(index, &url);
+                    if let Some(view) = app.tabs[index].view.as_ref() {
+                        view.focus();
+                    }
+                }
+            }
+        });
+    }
+
+    fn downloads_panel(&mut self, ui: &mut egui::Ui) {
+        self.daily_panel_frame(ui, "Unduhan", |app, ui, list_height| {
+            if app.downloads.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "Belum ada unduhan. Berkas yang kamu unduh dari halaman akan muncul di sini dengan progresnya.",
+                    )
+                    .color(theme::TEXT_DIM),
+                );
+                return;
+            }
+            let rows = app.downloads.clone();
+            let mut action: Option<(u64, &'static str)> = None;
+            let mut open_path: Option<String> = None;
+            let mut remove_id: Option<u64> = None;
+            egui::ScrollArea::vertical()
+                .id_salt("download-list")
+                .max_height(list_height.max(120.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for record in &rows {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(16.0, 16.0),
+                                egui::Sense::hover(),
+                            );
+                            draw_download(
+                                ui.painter(),
+                                rect,
+                                if record.status == DownloadStatus::Running {
+                                    theme::ACCENT
+                                } else {
+                                    theme::TEXT_DIM
+                                },
+                            );
+                            ui.label(
+                                egui::RichText::new(&record.file_name)
+                                    .strong()
+                                    .color(theme::TEXT),
+                            );
+                            if record.private {
+                                ui.label(
+                                    egui::RichText::new("Privat — tidak dicatat")
+                                        .small()
+                                        .strong()
+                                        .color(theme::ACCENT),
+                                );
+                            }
+                            ui.label(
+                                egui::RichText::new(record.status.label())
+                                    .small()
+                                    .color(
+                                        if record.status == DownloadStatus::Interrupted {
+                                            theme::WARN
+                                        } else {
+                                            theme::TEXT_DIM
+                                        },
+                                    ),
+                            );
+                        });
+                        if record.status.is_active() {
+                            let speed = app
+                                .download_speeds
+                                .get(&record.id)
+                                .and_then(|(_, _, speed)| *speed);
+                            if let Some(percent) =
+                                download_percent(record.received_bytes, record.total_bytes)
+                            {
+                                ui.add(
+                                    egui::ProgressBar::new(percent as f32 / 100.0)
+                                        .desired_width(ui.available_width()),
+                                );
+                            }
+                            ui.label(
+                                egui::RichText::new(download_progress_text(
+                                    record.received_bytes,
+                                    record.total_bytes,
+                                    speed,
+                                ))
+                                .small()
+                                .color(theme::TEXT_DIM),
+                            );
+                        } else {
+                            let size = record
+                                .total_bytes
+                                .map(format_bytes)
+                                .unwrap_or_else(|| format_bytes(record.received_bytes));
+                            let mut detail = size;
+                            if !record.interrupt_reason.is_empty()
+                                && record.status != DownloadStatus::Completed
+                            {
+                                detail.push_str(&format!(" — {}", record.interrupt_reason));
+                            }
+                            ui.label(
+                                egui::RichText::new(detail)
+                                    .small()
+                                    .color(theme::TEXT_DIM),
+                            );
+                        }
+                        if !record.private && !record.source_url.is_empty() {
+                            ui.label(
+                                egui::RichText::new(&record.source_url)
+                                    .small()
+                                    .color(theme::TEXT_DIM),
+                            );
+                        }
+                        ui.horizontal(|ui| {
+                            match record.status {
+                                DownloadStatus::Running => {
+                                    if ui.small_button("Jeda").clicked() {
+                                        action = Some((record.id, "pause"));
+                                    }
+                                    if ui.small_button("Batal").clicked() {
+                                        action = Some((record.id, "cancel"));
+                                    }
+                                }
+                                DownloadStatus::Paused | DownloadStatus::Interrupted => {
+                                    if record.id != 0
+                                        && ui.small_button("Lanjut").clicked()
+                                    {
+                                        action = Some((record.id, "resume"));
+                                    }
+                                    if record.id != 0
+                                        && ui.small_button("Batal").clicked()
+                                    {
+                                        action = Some((record.id, "cancel"));
+                                    }
+                                }
+                                _ => {}
+                            }
+                            if record.status == DownloadStatus::Completed
+                                && ui.small_button("Buka berkas").clicked()
+                            {
+                                open_path = Some(record.target_path.clone());
+                            }
+                            if ui.small_button("Buka folder").clicked() {
+                                let folder = std::path::Path::new(&record.target_path)
+                                    .parent()
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_else(|| record.target_path.clone());
+                                open_path = Some(folder);
+                            }
+                            if !record.status.is_active()
+                                && ui.small_button("Hapus dari daftar").clicked()
+                            {
+                                remove_id = Some(record.id);
+                            }
+                        });
+                        ui.separator();
+                    }
+                });
+            if let Some((download_id, kind)) = action {
+                let result = match (app.engine.as_ref(), kind) {
+                    (Some(engine), "pause") => engine.download_pause(download_id),
+                    (Some(engine), "resume") => engine.download_resume(download_id),
+                    (Some(engine), "cancel") => engine.download_cancel(download_id),
+                    _ => Err("mesin web belum siap".to_string()),
+                };
+                match result {
+                    Ok(()) => app.log_line(format!(
+                        "Unduhan {} atas permintaan pengguna.",
+                        match kind {
+                            "pause" => "dijeda",
+                            "resume" => "dilanjutkan",
+                            _ => "dibatalkan",
+                        }
+                    )),
+                    Err(error) => {
+                        app.log_line(format!("Kontrol unduhan gagal: {error}"));
+                    }
+                }
+            }
+            if let Some(path) = open_path {
+                if let Err(error) = crate::web::open_external(&path) {
+                    app.log_line(format!("Gagal membuka {path}: {error}"));
+                }
+            }
+            if let Some(download_id) = remove_id {
+                app.downloads.retain(|record| record.id != download_id);
+                app.save_downloads();
+                app.log_line("Satu unduhan dihapus dari daftar (berkas tidak dihapus).".to_string());
+            }
+        });
+    }
+
+    /// Bar find-in-page di bawah toolbar (Ctrl+F).
+    fn find_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Cari").color(theme::TEXT_DIM));
+            let response = ui.add_sized(
+                [280.0, 26.0],
+                egui::TextEdit::singleline(&mut self.find_text).hint_text("Kata di halaman ini"),
+            );
+            if self.focus_find {
+                response.request_focus();
+                self.focus_find = false;
+            }
+            if response.changed() {
+                self.run_find_start();
+            }
+            let enter = response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let shift = ui.input(|i| i.modifiers.shift);
+            if enter {
+                if shift {
+                    self.find_step(true);
+                } else if self.find_text.trim().is_empty() {
+                    self.run_find_start();
+                } else {
+                    self.find_step(false);
+                }
+            }
+            let label = if self.find_text.trim().is_empty() {
+                String::new()
+            } else if let Some(error) = &self.find_error {
+                error.clone()
+            } else {
+                find_count_label(self.find_active, self.find_count)
+            };
+            ui.label(egui::RichText::new(label).small().color(theme::TEXT_DIM));
+            if icon_button(
+                ui,
+                24.0,
+                true,
+                "Hasil sebelumnya (Shift+Enter)",
+                draw_chevron_left,
+            ) {
+                self.find_step(true);
+            }
+            if icon_button(
+                ui,
+                24.0,
+                true,
+                "Hasil berikutnya (Enter)",
+                draw_chevron_right,
+            ) {
+                self.find_step(false);
+            }
+            if icon_button(ui, 24.0, true, "Tutup cari (Esc)", draw_x) {
+                self.close_find();
+                if let Some(tab) = self.tabs.get(self.active) {
+                    if let Some(view) = tab.view.as_ref() {
+                        view.focus();
+                    }
+                }
+            }
+            if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.close_find();
+                if let Some(tab) = self.tabs.get(self.active) {
+                    if let Some(view) = tab.view.as_ref() {
+                        view.focus();
+                    }
+                }
+            }
+        });
+    }
+
     fn adblock_panel(&mut self, ui: &mut egui::Ui) {
-        let (host, blocked, is_new_tab, scriptlet_names) = self
+        let (host, blocked, is_new_tab, scriptlet_names, private) = self
             .tabs
             .get(self.active)
             .map(|t| {
@@ -3645,6 +5222,7 @@ impl YukiSurfApp {
                     t.blocked_count,
                     t.is_new_tab(),
                     t.scriptlet_names.clone(),
+                    t.private,
                 )
             })
             .unwrap_or_default();
@@ -3715,7 +5293,10 @@ impl YukiSurfApp {
                     );
                     ui.add_space(6.0);
                     let mut site_on = self.adblock.site_enabled(&host);
-                    let toggle_enabled = self.config.adblock_enabled;
+                    // Whitelist menyimpan host persisten: di tab
+                    // privat dinonaktifkan agar host privat tidak
+                    // tercatat.
+                    let toggle_enabled = self.config.adblock_enabled && !private;
                     if ui
                         .add_enabled(
                             toggle_enabled,
@@ -3742,15 +5323,19 @@ impl YukiSurfApp {
                         self.save_config();
                     }
                     ui.label(
-                        egui::RichText::new("Perubahan berlaku setelah halaman dimuat ulang.")
-                            .small()
-                            .color(theme::TEXT_DIM),
+                        egui::RichText::new(if private {
+                            "Tab privat: whitelist dan element picker dinonaktifkan agar host privat tidak tersimpan. Adblock tetap aktif."
+                        } else {
+                            "Perubahan berlaku setelah halaman dimuat ulang."
+                        })
+                        .small()
+                        .color(theme::TEXT_DIM),
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
-                                self.adblock.site_enabled(&host),
+                                self.adblock.site_enabled(&host) && !private,
                                 egui::Button::new("Sembunyikan elemen"),
                             )
                             .clicked()
@@ -4869,6 +6454,7 @@ impl YukiSurfApp {
 impl eframe::App for YukiSurfApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.ctx = ctx.clone();
 
         if self.hwnd.is_none() {
             self.hwnd = window_hwnd(frame);
@@ -4882,6 +6468,15 @@ impl eframe::App for YukiSurfApp {
         self.maybe_auto_update_filters(&ctx);
         self.init_engine_if_needed(&ctx);
         self.egui_shortcuts(&ctx);
+        if self.panel != Panel::None
+            && !self.find_open
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && !ctx.memory(|m| m.has_focus(self.address_id) || m.has_focus(self.new_tab_address_id))
+        {
+            self.panel = Panel::None;
+            self.bookmark_edit = None;
+            self.history_clear_confirm = false;
+        }
 
         // Judul jendela mengikuti tab aktif.
         let title = self
@@ -4921,6 +6516,7 @@ impl eframe::App for YukiSurfApp {
                     m.has_focus(self.address_id) || m.has_focus(self.new_tab_address_id)
                 });
             let force_visible = self.panel != Panel::None
+                || self.find_open
                 || self.config.log_open
                 || !self.permission_queue.is_empty()
                 || self.picker_pending.is_some()
@@ -4973,6 +6569,13 @@ impl eframe::App for YukiSurfApp {
             self.toolbar_height = panel.response.rect.height();
         }
 
+        if self.find_open {
+            egui::Panel::top("find-bar")
+                .frame(theme::glass_bar())
+                .show_separator_line(false)
+                .show(ui, |ui| self.find_bar(ui));
+        }
+
         if self.config.log_open {
             egui::Panel::bottom("log-panel")
                 .exact_size(190.0)
@@ -5003,6 +6606,12 @@ impl eframe::App for YukiSurfApp {
                             self.settings_page(ui);
                         } else if self.panel == Panel::Adblock {
                             self.adblock_panel(ui);
+                        } else if self.panel == Panel::Bookmarks {
+                            self.bookmarks_panel(ui);
+                        } else if self.panel == Panel::History {
+                            self.history_panel(ui);
+                        } else if self.panel == Panel::Downloads {
+                            self.downloads_panel(ui);
                         } else if self
                             .tabs
                             .get(self.active)
@@ -5052,6 +6661,10 @@ impl eframe::App for YukiSurfApp {
             || self.checking_update
             || self.installing_update
             || self.filter_busy
+            || self
+                .downloads
+                .iter()
+                .any(|d| d.status == DownloadStatus::Running)
             || !self.permission_queue.is_empty()
         {
             ctx.request_repaint_after(Duration::from_millis(120));
@@ -5363,6 +6976,85 @@ fn draw_pin(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
     ));
 }
 
+/// Bintang bookmark digambar manual; `filled` = sudah dibookmark.
+fn draw_star(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32, filled: bool) {
+    let c = rect.center();
+    let outer = rect.width().min(rect.height()) * 0.46;
+    let inner = outer * 0.45;
+    let mut points = Vec::with_capacity(10);
+    for i in 0..10 {
+        let radius = if i % 2 == 0 { outer } else { inner };
+        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        points.push(egui::pos2(
+            c.x + radius * angle.cos(),
+            c.y + radius * angle.sin(),
+        ));
+    }
+    if filled {
+        painter.add(egui::Shape::convex_polygon(
+            points,
+            color,
+            egui::Stroke::NONE,
+        ));
+    } else {
+        painter.add(egui::Shape::closed_line(
+            points,
+            egui::Stroke::new(1.4, color),
+        ));
+    }
+}
+
+/// Gembok tab privat digambar manual (bukan emoji).
+fn draw_lock(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let c = rect.center();
+    let body = egui::Rect::from_center_size(
+        egui::pos2(c.x, c.y + rect.height() * 0.16),
+        egui::vec2(rect.width() * 0.72, rect.height() * 0.52),
+    );
+    painter.rect_filled(body, egui::CornerRadius::same(2), color);
+    // Lengkung gembok: setengah lingkaran garis di atas badan.
+    let radius = rect.width() * 0.26;
+    let center = egui::pos2(c.x, body.top());
+    let points: Vec<egui::Pos2> = (0..=12)
+        .map(|i| {
+            let angle = std::f32::consts::PI + i as f32 * std::f32::consts::PI / 12.0;
+            egui::pos2(
+                center.x + radius * angle.cos(),
+                center.y + radius * angle.sin(),
+            )
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, egui::Stroke::new(1.6, color)));
+    painter.circle_filled(body.center(), 1.8, theme::BG);
+}
+
+/// Panah unduhan digambar manual.
+fn draw_download(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let c = rect.center();
+    let top = rect.top() + rect.height() * 0.14;
+    let bottom = rect.bottom() - rect.height() * 0.22;
+    painter.line_segment(
+        [egui::pos2(c.x, top), egui::pos2(c.x, bottom)],
+        egui::Stroke::new(1.8, color),
+    );
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(c.x - rect.width() * 0.28, bottom - rect.height() * 0.24),
+            egui::pos2(c.x + rect.width() * 0.28, bottom - rect.height() * 0.24),
+            egui::pos2(c.x, bottom + rect.height() * 0.08),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + 2.0, rect.bottom() - 2.0),
+            egui::pos2(rect.right() - 2.0, rect.bottom() - 2.0),
+        ],
+        egui::Stroke::new(1.8, color),
+    );
+}
+
 fn permission_kind_label(kind: i32) -> &'static str {
     match kind {
         1 => "mikrofon",
@@ -5378,6 +7070,19 @@ fn permission_kind_label(kind: i32) -> &'static str {
         11 => "MIDI",
         12 => "manajemen jendela",
         _ => "izin lain",
+    }
+}
+
+/// Label waktu relatif history tanpa bergantung zona waktu.
+fn relative_time_label(age_secs: i64) -> String {
+    if age_secs < 60 {
+        "baru saja".to_string()
+    } else if age_secs < 3600 {
+        format!("{} mnt lalu", age_secs / 60)
+    } else if age_secs < 86_400 {
+        format!("{} jam lalu", age_secs / 3600)
+    } else {
+        format!("{} hari lalu", age_secs / 86_400)
     }
 }
 

@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 /// (lihat docs/RELEASING.md). Hanya tampil di bagian Pembaruan pada
 /// Pengaturan — pengecualian aturan tanpa-nomor-versi Yukino Glass,
 /// sama seperti FerraTune.
-pub const CURRENT_VERSION: &str = "0.1.0-milestone.4.1.1";
+pub const CURRENT_VERSION: &str = "0.1.0-milestone.5";
 
 const RELEASES_API: &str = "https://api.github.com/repos/GedeBayu/yukisurf/releases?per_page=10";
 const RELEASES_ATOM: &str = "https://github.com/GedeBayu/yukisurf/releases.atom";
@@ -530,7 +530,7 @@ mod tests {
         );
         // Redam kedip audio 4.1.1 harus ditawarkan ke pengguna 4.1.
         assert_eq!(
-            compare_versions("0.1.0-milestone.4.1.1", "0.1.0-milestone.4.1"),
+            compare_versions("0.1.0-milestone.5", "0.1.0-milestone.4.1"),
             Ordering::Greater
         );
         assert_eq!(
@@ -577,8 +577,8 @@ mod tests {
         let releases = parse_api_releases(API_FIXTURE.as_bytes()).unwrap();
         assert_eq!(releases.len(), 3);
         // milestone.10 dilewati (tidak ada aset updater), jadi yang
-        // terpilih milestone.5 di atas versi sekarang 4.
-        let update = newest_update(releases, CURRENT_VERSION).unwrap();
+        // terpilih milestone.5 di atas versi lama 4.1.1.
+        let update = newest_update(releases, "0.1.0-milestone.4.1.1").unwrap();
         assert_eq!(update.version(), "0.1.0-milestone.5");
         assert_eq!(
             update.exe_asset().unwrap().browser_download_url,
@@ -613,7 +613,7 @@ mod tests {
     fn atom_fixture_parses_title_notes_and_assets() {
         let releases = parse_atom(ATOM_FIXTURE);
         assert_eq!(releases.len(), 2);
-        let update = newest_update(releases, CURRENT_VERSION).unwrap();
+        let update = newest_update(releases, "0.1.0-milestone.4.1.1").unwrap();
         assert_eq!(update.version(), "0.1.0-milestone.5");
         assert_eq!(update.name, "YukiSurf v0.1.0-milestone.5 — Adblock inti");
         let body = update.body.as_deref().unwrap();

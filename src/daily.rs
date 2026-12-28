@@ -358,6 +358,9 @@ pub fn should_persist_zoom(private: bool) -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum DownloadStatus {
     Running,
+    /// Antrean "Nanti" dialog unduhan (5.2): operasi WebView2
+    /// sudah dimulai lalu dijeda segera, menunggu Mulai.
+    Queued,
     Paused,
     Completed,
     Interrupted,
@@ -368,6 +371,7 @@ impl DownloadStatus {
     pub fn label(self) -> &'static str {
         match self {
             DownloadStatus::Running => "mengunduh",
+            DownloadStatus::Queued => "antre (dijeda)",
             DownloadStatus::Paused => "dijeda",
             DownloadStatus::Completed => "selesai",
             DownloadStatus::Interrupted => "terputus",
@@ -376,7 +380,10 @@ impl DownloadStatus {
     }
 
     pub fn is_active(self) -> bool {
-        matches!(self, DownloadStatus::Running | DownloadStatus::Paused)
+        matches!(
+            self,
+            DownloadStatus::Running | DownloadStatus::Queued | DownloadStatus::Paused
+        )
     }
 }
 
@@ -401,6 +408,11 @@ pub struct DownloadRecord {
     pub private: bool,
     /// Alasan terputus dari WebView2, bila ada.
     pub interrupt_reason: String,
+    /// Kategori unduhan gaya IDM (5.2): Compressed/Documents/
+    /// Music/Programs/Video/General atau kustom pengguna.
+    /// Riwayat lama tanpa field ini terbaca kosong.
+    #[serde(default)]
+    pub category: String,
 }
 
 impl Default for DownloadRecord {
@@ -416,6 +428,7 @@ impl Default for DownloadRecord {
             started_unix: 0,
             private: false,
             interrupt_reason: String::new(),
+            category: String::new(),
         }
     }
 }
@@ -515,6 +528,344 @@ pub fn download_progress_text(received: u64, total: Option<u64>, speed_bps: Opti
     }
     parts.join(" — ")
 }
+
+// ----------------------------------------------------------------
+// Kategori unduhan gaya IDM (milestone 5.2)
+// ----------------------------------------------------------------
+
+/// Satu kategori unduhan: nama tampil, daftar ekstensi (tanpa
+/// titik, huruf kecil; akhiran `*` = awalan, mis. `r0*` cocok
+/// r00/r01 seperti IDM), dan subfolder di dalam Downloads
+/// (kosong = langsung di Downloads, seperti General).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DownloadCategory {
+    pub name: String,
+    pub extensions: Vec<String>,
+    pub subfolder: String,
+}
+
+/// Kategori bawaan persis konfigurasi IDM pemilik (screenshot
+/// 2026-12-28): Compressed/Documents/Music/Programs/Video di
+/// subfolder senama, General (sisanya) langsung di Downloads.
+pub fn default_download_categories() -> Vec<DownloadCategory> {
+    let cat = |name: &str, extensions: &str, subfolder: &str| DownloadCategory {
+        name: name.to_string(),
+        extensions: extensions.split_whitespace().map(str::to_string).collect(),
+        subfolder: subfolder.to_string(),
+    };
+    vec![
+        cat(
+            "Compressed",
+            "zip rar r0* r1* arj gz sit sitx sea ace bz2 7z",
+            "Compressed",
+        ),
+        cat("Documents", "doc pdf ppt xls docx pptx", "Documents"),
+        cat("Music", "mp3 wav wma mpa ra aac aif m4a tsa", "Music"),
+        cat("Programs", "exe msi", "Programs"),
+        cat(
+            "Video",
+            "avi mpg mpeg asf wmv mov qt rm mp4 flv m4v webm ogv ogg mkv ts",
+            "Video",
+        ),
+        cat("General", "", ""),
+    ]
+}
+
+/// Normalisasi satu entri ekstensi dari kolom edit: buang titik
+/// depan, huruf kecil, trim. Kosong = tidak sah.
+pub fn normalize_extension(raw: &str) -> Option<String> {
+    let ext = raw.trim().trim_start_matches('.').to_lowercase();
+    if ext.is_empty() {
+        None
+    } else {
+        Some(ext)
+    }
+}
+
+/// Parse kolom ekstensi edit (pisah spasi/koma/titik koma)
+/// jadi daftar ternormalisasi tanpa dobel, urutan dipertahankan.
+pub fn parse_extensions(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in text.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        if let Some(ext) = normalize_extension(part) {
+            if !out.contains(&ext) {
+                out.push(ext);
+            }
+        }
+    }
+    out
+}
+
+/// Ekstensi kandidat dari nama berkas akhir: huruf kecil,
+/// tanpa query/fragment URL. `.tar.gz` memberi kandidat
+/// majemuk "tar.gz" lebih dulu lalu "gz". Berkas tanpa
+/// ekstensi / nama titik di depan saja = kosong.
+pub fn file_extensions(file_name: &str) -> Vec<String> {
+    let name = file_name
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let mut parts: Vec<&str> = name.split('.').collect();
+    if parts.len() < 2 {
+        return Vec::new();
+    }
+    let last = parts.pop().unwrap_or("");
+    if last.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if parts.last().map(|p| *p == "tar").unwrap_or(false) && parts.len() >= 2 {
+        out.push(format!("tar.{last}"));
+    }
+    out.push(last.to_string());
+    out
+}
+
+/// Satu entri ekstensi kategori cocok dengan ekstensi berkas?
+/// Entri `r0*` = awalan; selain itu cocok persis.
+fn extension_matches(entry: &str, ext: &str) -> bool {
+    match entry.strip_suffix('*') {
+        Some(prefix) => !prefix.is_empty() && ext.starts_with(prefix),
+        None => entry == ext,
+    }
+}
+
+/// Indeks kategori untuk nama berkas: kategori pertama yang
+/// ekstensinya cocok; tidak ada yang cocok = kategori
+/// ber-ekstensi kosong terakhir (General), atau kategori
+/// terakhir bila semua punya ekstensi. Daftar kosong = None.
+pub fn category_index_for(categories: &[DownloadCategory], file_name: &str) -> Option<usize> {
+    if categories.is_empty() {
+        return None;
+    }
+    let exts = file_extensions(file_name);
+    for ext in &exts {
+        for (index, category) in categories.iter().enumerate() {
+            if category
+                .extensions
+                .iter()
+                .any(|entry| extension_matches(entry, ext))
+            {
+                return Some(index);
+            }
+        }
+    }
+    // Majemuk tar.gz: bila gz sudah dihapus pengguna dari
+    // Compressed, arsip tar tetap Compressed bila kategori itu
+    // masih ada (keputusan 5.2, dinyatakan di docs).
+    if exts.iter().any(|e| e.starts_with("tar.")) {
+        if let Some(index) = categories
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case("Compressed"))
+        {
+            return Some(index);
+        }
+    }
+    categories
+        .iter()
+        .rposition(|c| c.extensions.is_empty())
+        .or(Some(categories.len() - 1))
+}
+
+/// Subfolder kategori sah? Relatif di dalam Downloads:
+/// tanpa path absolut/drive, tanpa `..`, tanpa karakter
+/// terlarang Windows. Kosong sah (= Downloads langsung).
+/// Subfolder bersarang "Video/Anime" sah.
+pub fn validate_subfolder(subfolder: &str) -> Result<(), String> {
+    let sub = subfolder.trim();
+    if sub.is_empty() {
+        return Ok(());
+    }
+    if sub.starts_with(['/', '\\']) || sub.contains(':') {
+        return Err(format!(
+            "subfolder \"{sub}\" harus relatif di dalam Downloads, bukan path absolut"
+        ));
+    }
+    for part in sub.split(['/', '\\']) {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(format!(
+                "subfolder \"{sub}\" mengandung bagian path tidak sah"
+            ));
+        }
+        if part
+            .chars()
+            .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*') || (c as u32) < 0x20)
+        {
+            return Err(format!(
+                "subfolder \"{sub}\" mengandung karakter terlarang Windows"
+            ));
+        }
+        if part.ends_with([' ', '.']) {
+            return Err(format!(
+                "subfolder \"{sub}\" tidak boleh berakhir spasi/titik"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validasi seluruh daftar kategori; mengembalikan semua
+/// masalah (kosong = sah): nama kosong/dobel, ekstensi
+/// dobel antar kategori / pola tidak sah, subfolder tidak
+/// sah. Penolakan tidak diam-diam: UI menampilkan daftar ini.
+pub fn validate_categories(categories: &[DownloadCategory]) -> Vec<String> {
+    let mut errors = Vec::new();
+    if categories.is_empty() {
+        errors.push("daftar kategori kosong".to_string());
+        return errors;
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut seen_ext: Vec<(String, String)> = Vec::new();
+    for category in categories {
+        let name = category.name.trim();
+        if name.is_empty() {
+            errors.push("ada kategori tanpa nama".to_string());
+        } else if names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            errors.push(format!("nama kategori \"{name}\" dobel"));
+        } else {
+            names.push(name.to_string());
+        }
+        if let Err(e) = validate_subfolder(&category.subfolder) {
+            errors.push(format!("kategori \"{name}\": {e}"));
+        }
+        for entry in &category.extensions {
+            let entry = entry.trim().to_lowercase();
+            let core = entry.strip_suffix('*').unwrap_or(&entry);
+            if core.is_empty()
+                || !core
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+                || entry.matches('*').count() > 1
+            {
+                errors.push(format!(
+                    "kategori \"{name}\": ekstensi \"{entry}\" tidak sah"
+                ));
+                continue;
+            }
+            if let Some((_, owner)) = seen_ext.iter().find(|(e, _)| *e == entry) {
+                errors.push(format!(
+                    "ekstensi \"{entry}\" dobel di kategori \"{owner}\" dan \"{name}\""
+                ));
+            } else {
+                seen_ext.push((entry, name.to_string()));
+            }
+        }
+    }
+    errors
+}
+
+/// Nama berkas aman untuk Windows: buang pemisah path dan
+/// karakter terlarang, titik/spasi akhir, nama cadangan
+/// (CON/PRN/AUX/NUL/COM1../LPT1..) diberi awalan `_`.
+/// Kosong setelah dibersihkan = "unduhan".
+pub fn sanitize_file_name(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches([' ', '.']);
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (c as u32) < 0x20 {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches([' ', '.']).to_string();
+    if cleaned.is_empty() {
+        return "unduhan".to_string();
+    }
+    let stem = cleaned.split('.').next().unwrap_or("").to_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem[3..].chars().all(|c| c.is_ascii_digit()));
+    if reserved {
+        format!("_{cleaned}")
+    } else {
+        cleaned
+    }
+}
+
+/// Nama berkas edit pengguna sah? Kosong / mengandung pemisah
+/// path / karakter terlarang ditolak dengan alasan (dialog
+/// menampilkan, tombol unduh nonaktif) — tidak diam-diam
+/// diubah.
+pub fn validate_file_name(name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("nama berkas kosong".to_string());
+    }
+    if name.contains(['/', '\\']) {
+        return Err("nama berkas tidak boleh mengandung pemisah folder".to_string());
+    }
+    if name
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (c as u32) < 0x20)
+    {
+        return Err("nama berkas mengandung karakter terlarang Windows".to_string());
+    }
+    if name.ends_with([' ', '.']) {
+        return Err("nama berkas tidak boleh berakhir spasi/titik".to_string());
+    }
+    Ok(())
+}
+
+/// Nama unik di folder tujuan: "nama.ext", "nama (1).ext",
+/// dst. `.tar.gz` dipertahankan utuh: "nama (1).tar.gz".
+/// `exists` memeriksa keberadaan di folder tujuan.
+pub fn unique_file_name(file_name: &str, exists: impl Fn(&str) -> bool) -> String {
+    if !exists(file_name) {
+        return file_name.to_string();
+    }
+    let lower = file_name.to_lowercase();
+    let (stem, ext) = if lower.ends_with(".tar.gz")
+        || lower.ends_with(".tar.bz2")
+        || lower.ends_with(".tar.xz")
+    {
+        let cut = file_name.len() - 7;
+        (&file_name[..cut], &file_name[cut..])
+    } else {
+        match file_name.rfind('.') {
+            Some(dot) if dot > 0 => (&file_name[..dot], &file_name[dot..]),
+            _ => (file_name, ""),
+        }
+    };
+    for n in 1..1000 {
+        let candidate = format!("{stem} ({n}){ext}");
+        if !exists(&candidate) {
+            return candidate;
+        }
+    }
+    file_name.to_string()
+}
+
+/// Keputusan shell atas dialog unduhan (5.2) yang diteruskan
+/// ke lapisan WebView2: tujuan akhir + kategori + antre.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadDecision {
+    pub target_path: String,
+    pub file_name: String,
+    pub category: String,
+    /// true = "Nanti": mulai lalu jeda segera (antre).
+    pub queued: bool,
+}
+
+/// Keadaan dialog unduhan yang menunggu jawaban: antre FIFO,
+/// satu tampil, sisanya menunggu. Timeout 5 menit per dialog
+/// yang tampil (dihitung sejak tampil, bukan sejak tiba)
+/// lalu batal + log supaya deferral tidak menggantung.
+pub const DOWNLOAD_DIALOG_TIMEOUT_SECS: u64 = 300;
 
 // ----------------------------------------------------------------
 // Keputusan privat lain
@@ -814,6 +1165,83 @@ mod tests {
         let persisted = downloads_to_persist(&downloads);
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].file_name, "biasa.zip");
+    }
+
+    #[test]
+    fn download_categories_idm_mapping() {
+        let cats = default_download_categories();
+        let name = |file: &str| cats[category_index_for(&cats, file).unwrap()].name.as_str();
+        assert_eq!(name("kalkulator-v0.1.1-windows-x64.zip"), "Compressed");
+        assert_eq!(name("arsip.RAR"), "Compressed");
+        assert_eq!(name("bagian.r00"), "Compressed");
+        assert_eq!(name("bagian.r15"), "Compressed");
+        assert_eq!(name("sumber.tar.gz"), "Compressed");
+        assert_eq!(name("laporan.PDF"), "Documents");
+        assert_eq!(name("lagu.Mp3"), "Music");
+        assert_eq!(name("setup.exe"), "Programs");
+        assert_eq!(name("film.MKV"), "Video");
+        assert_eq!(name("catatan.txt"), "General");
+        assert_eq!(name("tanpa-ekstensi"), "General");
+        assert_eq!(name("berkas."), "General");
+        // Query URL tidak mengacaukan ekstensi nama akhir.
+        assert_eq!(file_extensions("film.mp4?token=abc"), vec!["mp4"]);
+        assert_eq!(file_extensions("sumber.tar.gz"), vec!["tar.gz", "gz"]);
+        assert!(file_extensions("tanpa").is_empty());
+        // Subfolder bawaan persis IDM, General langsung Downloads.
+        assert_eq!(cats[0].subfolder, "Compressed");
+        assert_eq!(cats[5].subfolder, "");
+        assert!(validate_categories(&cats).is_empty());
+    }
+
+    #[test]
+    fn download_category_validation() {
+        assert!(validate_subfolder("").is_ok());
+        assert!(validate_subfolder("Video/Anime").is_ok());
+        assert!(validate_subfolder("../luar").is_err());
+        assert!(validate_subfolder("/absolut").is_err());
+        assert!(validate_subfolder("C:\\Downloads").is_err());
+        assert!(validate_subfolder("Video//Anime").is_err());
+        assert!(validate_subfolder("nama?").is_err());
+        let mut cats = default_download_categories();
+        cats.push(DownloadCategory {
+            name: "Arsip".into(),
+            extensions: vec!["zip".into()],
+            subfolder: "../luar".into(),
+        });
+        let errors = validate_categories(&cats);
+        assert!(errors.iter().any(|e| e.contains("dobel")), "{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("relatif") || e.contains("tidak sah")),
+            "{errors:?}"
+        );
+        assert_eq!(
+            parse_extensions(" .ZIP, rar; zip 7z "),
+            vec!["zip", "rar", "7z"]
+        );
+    }
+
+    #[test]
+    fn download_file_name_sanitize_unique() {
+        assert_eq!(sanitize_file_name("a/b\\c:d?.zip"), "c_d_.zip");
+        assert_eq!(sanitize_file_name("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_file_name("  "), "unduhan");
+        assert!(validate_file_name("nama.zip").is_ok());
+        assert!(validate_file_name("").is_err());
+        assert!(validate_file_name("a/b.zip").is_err());
+        let existing = ["nama.zip", "nama (1).zip", "sumber.tar.gz"];
+        assert_eq!(
+            unique_file_name("nama.zip", |n| existing.contains(&n)),
+            "nama (2).zip"
+        );
+        assert_eq!(
+            unique_file_name("sumber.tar.gz", |n| existing.contains(&n)),
+            "sumber (1).tar.gz"
+        );
+        assert_eq!(unique_file_name("baru.mp3", |_| false), "baru.mp3");
+        assert_eq!(DownloadStatus::Queued.label(), "antre (dijeda)");
+        assert!(DownloadStatus::Queued.is_active());
     }
 
     #[test]

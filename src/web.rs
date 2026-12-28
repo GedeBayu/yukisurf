@@ -112,6 +112,23 @@ pub enum WebEvent {
         target_path: String,
         total_bytes: Option<u64>,
         private: bool,
+        /// Kategori gaya IDM hasil keputusan shell (5.2).
+        category: String,
+        /// true = antrean "Nanti" (dijeda segera).
+        queued: bool,
+    },
+    /// Unduhan menunggu keputusan dialog gaya IDM (5.2):
+    /// deferral DownloadStarting ditahan di lapisan web
+    /// sampai shell menjawab resolve_download. Shell yang
+    /// menentukan kategori/folder dari config pengguna.
+    DownloadPrompt {
+        req_id: u64,
+        download_id: u64,
+        tab_id: u64,
+        file_name: String,
+        source_url: String,
+        total_bytes: Option<u64>,
+        private: bool,
     },
     /// Progres/keadaan unduhan berubah (diredam di lapisan web
     /// agar tidak membanjiri shell).
@@ -253,6 +270,23 @@ impl Engine {
 
     pub fn download_cancel(&self, download_id: u64) -> Result<(), String> {
         self.inner.download_cancel(download_id)
+    }
+
+    /// Jawab dialog unduhan yang menunggu (5.2): Some =
+    /// unduh/antre ke tujuan keputusan shell, None = batal.
+    /// False bila permintaan sudah tidak menunggu.
+    pub fn resolve_download(
+        &self,
+        req_id: u64,
+        decision: Option<crate::daily::DownloadDecision>,
+    ) -> bool {
+        self.inner.resolve_download(req_id, decision)
+    }
+
+    /// Dialog pilih folder Windows untuk tujuan unduhan
+    /// (5.2). None = pengguna membatalkan dialog.
+    pub fn pick_download_folder(&self, title: &str) -> Result<Option<String>, String> {
+        self.inner.pick_download_folder(title)
     }
 
     /// Tracking prevention ketat WebView2 (profil bersama).
@@ -401,6 +435,18 @@ mod imp {
             Err("Unduhan hanya tersedia di Windows.".to_string())
         }
 
+        pub fn resolve_download(
+            &self,
+            _req_id: u64,
+            _decision: Option<crate::daily::DownloadDecision>,
+        ) -> bool {
+            false
+        }
+
+        pub fn pick_download_folder(&self, _title: &str) -> Result<Option<String>, String> {
+            Err("Dialog folder hanya tersedia di Windows; edit kolom folder manual.".to_string())
+        }
+
         pub fn set_tracking_prevention(&self, _strict: bool) -> Result<(), String> {
             Err("Mesin web hanya tersedia di Windows.".to_string())
         }
@@ -499,11 +545,15 @@ mod imp {
     use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
     use windows::core::{Interface, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
+    use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::Com::IStream;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::LoadLibraryW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
-    use windows::Win32::UI::Shell::{SHCreateMemStream, ShellExecuteW};
+    use windows::Win32::UI::Shell::{
+        SHBrowseForFolderW, SHCreateMemStream, SHGetPathFromIDListW, ShellExecuteW,
+        BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
+    };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     fn wide(text: &str) -> Vec<u16> {
@@ -780,15 +830,66 @@ mod imp {
         }
 
         pub fn download_resume(&self, download_id: u64) -> std::result::Result<(), String> {
+            // Mulai antrean "Nanti" = lanjut dari jeda; tanda
+            // antre dibuang dulu supaya progres tidak dijeda lagi.
+            QUEUED_DOWNLOADS.with(|queued| {
+                queued.borrow_mut().remove(&download_id);
+            });
             download_operation(download_id, "lanjut", |operation| unsafe {
                 operation.Resume()
             })
         }
 
         pub fn download_cancel(&self, download_id: u64) -> std::result::Result<(), String> {
+            QUEUED_DOWNLOADS.with(|queued| {
+                queued.borrow_mut().remove(&download_id);
+            });
             download_operation(download_id, "batal", |operation| unsafe {
                 operation.Cancel()
             })
+        }
+
+        pub fn resolve_download(
+            &self,
+            req_id: u64,
+            decision: Option<crate::daily::DownloadDecision>,
+        ) -> bool {
+            resolve_pending_download(req_id, decision)
+        }
+
+        /// Dialog pilih folder bawaan Windows (SHBrowseForFolder).
+        /// Modal di thread UI; deferral unduhan tetap ditahan
+        /// selama dialog folder terbuka.
+        pub fn pick_download_folder(
+            &self,
+            title: &str,
+        ) -> std::result::Result<Option<String>, String> {
+            unsafe {
+                let title_wide = wide(title);
+                let mut display = [0u16; 260];
+                let info = BROWSEINFOW {
+                    hwndOwner: self.hwnd,
+                    pidlRoot: std::ptr::null_mut(),
+                    pszDisplayName: PWSTR::from_raw(display.as_mut_ptr()),
+                    lpszTitle: PCWSTR::from_raw(title_wide.as_ptr()),
+                    ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+                    lpfn: None,
+                    lParam: windows::Win32::Foundation::LPARAM(0),
+                    iImage: 0,
+                };
+                let pidl = SHBrowseForFolderW(&info);
+                if pidl.is_null() {
+                    return Ok(None);
+                }
+                let mut path = [0u16; 260];
+                let ok = SHGetPathFromIDListW(pidl, &mut path).as_bool();
+                CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
+                if !ok {
+                    return Err("folder terpilih tidak terbaca jalurnya".to_string());
+                }
+                let len = path.iter().position(|c| *c == 0).unwrap_or(path.len());
+                Ok(Some(String::from_utf16_lossy(&path[..len])))
+            }
         }
     }
 
@@ -1902,6 +2003,32 @@ mod imp {
         static DOWNLOAD_OPERATIONS: RefCell<
             std::collections::HashMap<u64, ICoreWebView2DownloadOperation>,
         > = RefCell::new(std::collections::HashMap::new());
+        /// Unduhan antrean "Nanti" (5.2) yang harus tetap
+        /// dijeda sampai pengguna menekan Mulai di panel.
+        static QUEUED_DOWNLOADS: RefCell<std::collections::HashSet<u64>> =
+            RefCell::new(std::collections::HashSet::new());
+        /// Antrean yang jeda-segeranya terbukti belum menahan
+        /// byte (peringatan log sekali, tidak banjir).
+        static QUEUED_PAUSE_WARNED: RefCell<std::collections::HashSet<u64>> =
+            RefCell::new(std::collections::HashSet::new());
+        /// Dialog unduhan menunggu keputusan shell (5.2):
+        /// args + deferral DownloadStarting ditahan di sini.
+        static PENDING_DOWNLOADS: RefCell<
+            std::collections::HashMap<u64, PendingDownload>,
+        > = RefCell::new(std::collections::HashMap::new());
+    }
+
+    struct PendingDownload {
+        args: ICoreWebView2DownloadStartingEventArgs,
+        deferral: ICoreWebView2Deferral,
+        operation: ICoreWebView2DownloadOperation,
+        download_id: u64,
+        tab_id: u64,
+        source_url: String,
+        total_bytes: Option<u64>,
+        private: bool,
+        tx: EventTx,
+        ctx: egui::Context,
     }
 
     fn next_download_id() -> u64 {
@@ -1986,13 +2113,50 @@ mod imp {
             // 1 terputus, 2 selesai. Terputus karena dijeda
             // pengguna (alasan 28) tampil sebagai dijeda;
             // dibatalkan pengguna (26) sebagai dibatalkan.
-            let status = match (state.0, reason.0) {
+            let mut status = match (state.0, reason.0) {
                 (2, _) => crate::daily::DownloadStatus::Completed,
                 (1, 26) => crate::daily::DownloadStatus::Canceled,
                 (1, 28) => crate::daily::DownloadStatus::Paused,
                 (1, _) => crate::daily::DownloadStatus::Interrupted,
                 _ => crate::daily::DownloadStatus::Running,
             };
+            // Antrean "Nanti": jeda segera dan tahan. Pause
+            // dicoba lagi tiap progres sampai keadaan dijeda
+            // teramati (Pause bisa gagal bila operasi belum
+            // benar-benar berjalan sesaat setelah deferral).
+            let queued = QUEUED_DOWNLOADS.with(|q| q.borrow().contains(&download_id));
+            if queued {
+                match status {
+                    crate::daily::DownloadStatus::Running => {
+                        let _ = operation.Pause();
+                        if received > 1_048_576 {
+                            let first =
+                                QUEUED_PAUSE_WARNED.with(|w| w.borrow_mut().insert(download_id));
+                            if first {
+                                emit(
+                                    tx,
+                                    ctx,
+                                    WebEvent::Log(
+                                        "Antrean unduhan belum berhasil dijeda WebView2; byte masih masuk, Pause dicoba lagi tiap progres."
+                                            .to_string(),
+                                    ),
+                                );
+                            }
+                        }
+                        status = crate::daily::DownloadStatus::Queued;
+                    }
+                    crate::daily::DownloadStatus::Paused => {
+                        status = crate::daily::DownloadStatus::Queued;
+                    }
+                    crate::daily::DownloadStatus::Completed
+                    | crate::daily::DownloadStatus::Canceled => {
+                        QUEUED_DOWNLOADS.with(|q| {
+                            q.borrow_mut().remove(&download_id);
+                        });
+                    }
+                    _ => {}
+                }
+            }
             if matches!(
                 status,
                 crate::daily::DownloadStatus::Completed | crate::daily::DownloadStatus::Canceled
@@ -2018,72 +2182,66 @@ mod imp {
         }
     }
 
-    fn handle_download_start(
-        id: u64,
-        private: bool,
-        args: &ICoreWebView2DownloadStartingEventArgs,
-        tx: &EventTx,
-        ctx: &egui::Context,
+    /// Pasang handler progres + daftarkan operasi unduhan
+    /// yang sudah diputuskan shell (langsung/antre).
+    fn begin_download(
+        pending: PendingDownload,
+        decision: crate::daily::DownloadDecision,
     ) -> std::result::Result<(), String> {
         unsafe {
-            let operation = args
-                .DownloadOperation()
-                .map_err(|e| format!("unduhan gagal dimulai: {e}"))?;
-            let mut uri = PWSTR::null();
-            let uri = if operation.Uri(&mut uri).is_ok() {
-                take_pwstr(uri)
-            } else {
-                String::new()
-            };
-            let mut default_path = PWSTR::null();
-            let default_path = if args.ResultFilePath(&mut default_path).is_ok() {
-                take_pwstr(default_path)
-            } else {
-                String::new()
-            };
-            let file_name = std::path::Path::new(&default_path)
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "unduhan".to_string());
-            let dir = downloads_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            // Nama bentrok tidak menimpa diam-diam: "nama (1).ext".
-            let target = unique_path(&dir, &file_name);
-            let final_name = target
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| file_name.clone());
-            let target_wide = wide(&target.to_string_lossy());
-            args.SetResultFilePath(PCWSTR::from_raw(target_wide.as_ptr()))
+            let target_wide = wide(&decision.target_path);
+            pending
+                .args
+                .SetResultFilePath(PCWSTR::from_raw(target_wide.as_ptr()))
                 .map_err(|e| format!("gagal menentukan tujuan unduhan: {e}"))?;
-            // Sembunyikan dialog unduhan bawaan; panel unduhan
+            // Sembunyikan dialog unduhan bawaan; dialog/panel
             // YukiSurf yang menampilkan progresnya.
-            let _ = args.SetHandled(true);
-            let download_id = next_download_id();
+            let _ = pending.args.SetHandled(true);
+            let _ = pending.args.SetCancel(false);
+            let _ = pending.deferral.Complete();
+            let download_id = pending.download_id;
             DOWNLOAD_OPERATIONS.with(|operations| {
                 operations
                     .borrow_mut()
-                    .insert(download_id, operation.clone());
+                    .insert(download_id, pending.operation.clone());
             });
-            let mut total: i64 = -1;
-            let _ = operation.TotalBytesToReceive(&mut total);
+            if decision.queued {
+                QUEUED_DOWNLOADS.with(|queued| {
+                    queued.borrow_mut().insert(download_id);
+                });
+                // Jeda segera; bila operasi belum berjalan,
+                // emit_download_progress mencoba lagi.
+                let _ = pending.operation.Pause();
+            }
             emit(
-                tx,
-                ctx,
+                &pending.tx,
+                &pending.ctx,
                 WebEvent::DownloadStarted {
                     download_id,
-                    tab_id: id,
-                    file_name: final_name,
-                    source_url: uri,
-                    target_path: target.display().to_string(),
-                    total_bytes: if total > 0 { Some(total as u64) } else { None },
-                    private,
+                    tab_id: pending.tab_id,
+                    file_name: decision.file_name.clone(),
+                    source_url: pending.source_url.clone(),
+                    target_path: decision.target_path.clone(),
+                    total_bytes: pending.total_bytes,
+                    private: pending.private,
+                    category: decision.category.clone(),
+                    queued: decision.queued,
                 },
             );
-            // Progres byte: diredam 250ms agar unduhan cepat
-            // tidak membanjiri shell; perubahan keadaan selalu
-            // diteruskan seketika.
+            attach_download_handlers(download_id, &pending.operation, &pending.tx, &pending.ctx);
+            Ok(())
+        }
+    }
+
+    fn attach_download_handlers(
+        download_id: u64,
+        operation: &ICoreWebView2DownloadOperation,
+        tx: &EventTx,
+        ctx: &egui::Context,
+    ) {
+        unsafe {
+            // Progres byte diredam 250ms; perubahan keadaan
+            // selalu diteruskan seketika.
             let last_emit = Rc::new(std::cell::Cell::new(
                 std::time::Instant::now() - std::time::Duration::from_secs(1),
             ));
@@ -2114,7 +2272,170 @@ mod imp {
                 let mut token: i64 = 0;
                 let _ = operation.add_StateChanged(&handler, &mut token);
             }
-            Ok(())
+        }
+    }
+
+    /// Jawab dialog unduhan: Some = mulai/antre, None = batal
+    /// (SetCancel, unduhan tidak jalan). False bila sudah
+    /// tidak menunggu (timeout/sudah dijawab).
+    fn resolve_pending_download(
+        req_id: u64,
+        decision: Option<crate::daily::DownloadDecision>,
+    ) -> bool {
+        let pending = PENDING_DOWNLOADS.with(|pending| pending.borrow_mut().remove(&req_id));
+        let Some(pending) = pending else {
+            return false;
+        };
+        match decision {
+            Some(decision) => {
+                let (tx, ctx, private, tab_id) = (
+                    pending.tx.clone(),
+                    pending.ctx.clone(),
+                    pending.private,
+                    pending.tab_id,
+                );
+                if let Err(message) = begin_download(pending, decision) {
+                    emit(
+                        &tx,
+                        &ctx,
+                        WebEvent::DownloadError {
+                            tab_id,
+                            message,
+                            private,
+                        },
+                    );
+                }
+                true
+            }
+            None => unsafe {
+                let _ = pending.args.SetCancel(true);
+                let _ = pending.args.SetHandled(true);
+                let _ = pending.deferral.Complete();
+                true
+            },
+        }
+    }
+
+    fn handle_download_start(
+        id: u64,
+        private: bool,
+        args: &ICoreWebView2DownloadStartingEventArgs,
+        tx: &EventTx,
+        ctx: &egui::Context,
+    ) -> std::result::Result<(), String> {
+        unsafe {
+            let operation = args
+                .DownloadOperation()
+                .map_err(|e| format!("unduhan gagal dimulai: {e}"))?;
+            let mut uri = PWSTR::null();
+            let uri = if operation.Uri(&mut uri).is_ok() {
+                take_pwstr(uri)
+            } else {
+                String::new()
+            };
+            let mut default_path = PWSTR::null();
+            let default_path = if args.ResultFilePath(&mut default_path).is_ok() {
+                take_pwstr(default_path)
+            } else {
+                String::new()
+            };
+            let raw_name = std::path::Path::new(&default_path)
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            // Nama dari server dibersihkan dari karakter
+            // terlarang Windows sebelum ditampilkan di dialog.
+            let file_name = crate::daily::sanitize_file_name(&raw_name);
+            let mut total: i64 = -1;
+            let _ = operation.TotalBytesToReceive(&mut total);
+            let total_bytes = if total > 0 { Some(total as u64) } else { None };
+            let download_id = next_download_id();
+            // Tahan DownloadStarting dengan deferral: shell
+            // menampilkan dialog gaya IDM (atau langsung
+            // memutuskan bila toggle tanya mati) lalu menjawab
+            // resolve_download. Tab lain tetap bisa dipakai
+            // selama dialog menunggu.
+            match args.GetDeferral() {
+                Ok(deferral) => {
+                    let req_id = next_download_id();
+                    PENDING_DOWNLOADS.with(|pending| {
+                        pending.borrow_mut().insert(
+                            req_id,
+                            PendingDownload {
+                                args: args.clone(),
+                                deferral,
+                                operation,
+                                download_id,
+                                tab_id: id,
+                                source_url: uri.clone(),
+                                total_bytes,
+                                private,
+                                tx: tx.clone(),
+                                ctx: ctx.clone(),
+                            },
+                        );
+                    });
+                    emit(
+                        tx,
+                        ctx,
+                        WebEvent::DownloadPrompt {
+                            req_id,
+                            download_id,
+                            tab_id: id,
+                            file_name,
+                            source_url: uri,
+                            total_bytes,
+                            private,
+                        },
+                    );
+                    Ok(())
+                }
+                Err(e) => {
+                    // Tanpa deferral tidak bisa menunggu dialog:
+                    // unduh langsung ke Downloads (perilaku lama)
+                    // dan catat alasannya, tidak diam-diam.
+                    emit(
+                        tx,
+                        ctx,
+                        WebEvent::Log(format!(
+                            "Dialog unduhan tidak bisa ditahan (deferral gagal: {e}); unduhan langsung ke folder Downloads."
+                        )),
+                    );
+                    let dir = downloads_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let target = unique_path(&dir, &file_name);
+                    let final_name = target
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file_name.clone());
+                    let target_wide = wide(&target.to_string_lossy());
+                    args.SetResultFilePath(PCWSTR::from_raw(target_wide.as_ptr()))
+                        .map_err(|e| format!("gagal menentukan tujuan unduhan: {e}"))?;
+                    let _ = args.SetHandled(true);
+                    DOWNLOAD_OPERATIONS.with(|operations| {
+                        operations
+                            .borrow_mut()
+                            .insert(download_id, operation.clone());
+                    });
+                    emit(
+                        tx,
+                        ctx,
+                        WebEvent::DownloadStarted {
+                            download_id,
+                            tab_id: id,
+                            file_name: final_name,
+                            source_url: uri,
+                            target_path: target.display().to_string(),
+                            total_bytes,
+                            private,
+                            category: "General".to_string(),
+                            queued: false,
+                        },
+                    );
+                    attach_download_handlers(download_id, &operation, tx, ctx);
+                    Ok(())
+                }
+            }
         }
     }
 

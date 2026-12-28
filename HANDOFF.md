@@ -605,13 +605,91 @@ konfigurasi IDM-nya. Mekanisme wajib dipertahankan:
   asli, SHBrowseForFolderW, folder kategori lain,
   layout 5.2.1 di layar pemilik.
 
+## Installer + browser default (milestone 6)
+
+Disetujui pemilik 2026-12-29 setelah 5.2.1 disetujui
+("okay bisa di lanjut"). Pola YukiType diadaptasi.
+
+- `installer/YukiSurf.iss`: per-pengguna
+  `%LOCALAPPDATA%\Programs\YukiSurf`, tanpa admin,
+  Start Menu, Desktop opsional tidak tercentang,
+  jalankan setelah instal opsional, AppMutex =
+  `instance::MUTEX_NAME` (jaga sinkron; installer
+  meminta instance berjalan — termasuk salinan
+  Downloads — menutup sebelum berkas diganti),
+  uninstaller tanya hapus data
+  `%LOCALAPPDATA%\YukiSurf` bawaan No/simpan (silent
+  juga simpan), belum ditandatangani (SmartScreen).
+  AppId tetap selamanya, jangan ganti.
+- Satu instance `src/instance.rs`: mutex bernama sesi
+  `YukiSurf.SingleInstance.7c1d9a42-...` + named pipe
+  `\\.\pipe\YukiSurf.SingleInstance.7c1d9a42-...`.
+  Peluncuran kedua: `parse_targets` (URL skema
+  eksplisit, berkas .html/.htm -> file:// ter-encode;
+  flag dan berkas lain diabaikan) diteruskan satu per
+  baris lewat pipe (coba ulang 3 detik, pendengar
+  mungkin belum siap), lalu keluar diam. Shell
+  (`drain_instance_events`) membuka tab baru +
+  ViewportCommand Minimized(false)/Focus +
+  `instance::focus_window` (SW_RESTORE/SetForegroundWindow),
+  semua tercatat di log; kegagalan pendengar pipe
+  dicatat sekali, bukan diam. Target awal proses utama
+  dibuka tab malas di atas sesi pulih (tab kosong
+  tunggal dipakai ulang).
+- Serah-terima updater: `updater.rs` membuka exe baru
+  dengan `--after-update`; `instance::decide` membuat
+  instance baru menunggu mutex bebas maks 10 detik
+  alih-alih meneruskan + keluar (deadlock/kehilangan
+  jendela). Jangan hapus argumen itu.
+- Browser default `src/default_browser.rs`:
+  `registry_entries(exe)` sumber kebenaran daftar HKCU
+  (StartMenuInternet\YukiSurf + DefaultIcon +
+  shell\open\command, Capabilities ApplicationName/
+  Description/Icon + URLAssociations http/https +
+  FileAssociations .htm/.html -> ProgId YukiSurfHTML,
+  Classes\YukiSurfHTML + DefaultIcon +
+  shell\open\command `"%1"`, RegisteredApplications,
+  Classes\.htm/.html\OpenWithProgids). Installer
+  menulis daftar yang sama di [Registry] dengan
+  uninsdeletekey/uninsdeletevalue — ubah keduanya
+  bersamaan. JANGAN menulis UserChoice: itu wilayah
+  Windows, pilihan akhir pengguna di Pengaturan
+  Aplikasi default (aturan Windows 11).
+- `refresh_if_registered` saat start: segarkan path
+  hanya bila registrasi menunjuk folder yang sama
+  dengan exe berjalan atau exe terdaftar hilang;
+  salinan portabel folder lain tidak merebut
+  registrasi terpasang. `status()` membaca UserChoice
+  http+https ProgId. Pengaturan > Umum (kartu Umum,
+  di bawah mesin pencari, dua layout): status jujur +
+  "Jadikan browser default" (register ulang + buka
+  `ms-settings:defaultapps?registeredAppUser=YukiSurf`,
+  cadangan halaman umum) + "Periksa lagi"; hasil ke
+  log diagnostik. Status di-cache, disegarkan saat
+  tombol ditekan, bukan tiap frame.
+- CI (`.github/workflows/ci.yml`): push main/tag/PR;
+  installer dikompilasi tiap push (ISCC bawaan image,
+  cadangan Chocolatey), push tag `v*` mengunggah
+  Setup + SHA-256 ke rilis tag (tunggu rilis manual
+  maks 10 menit, `--clobber`, permissions
+  contents: write) — total 6 aset. Versi non-tag
+  bawaan skrip CI `0.1.0-milestone.6`; naikkan
+  bersama CURRENT_VERSION.
+- Belum teruji di Windows asli: instal/uninstall
+  Setup, AppMutex menutup instance, pipe antar-proses,
+  fokus dari minimize, deep link ms-settings, status
+  UserChoice, serah-terima mutex updater. Checklist
+  sekali jalan di ROADMAP milestone 6; v0.1.0 dikunci
+  rilis penuh hanya setelah checklist itu lolos.
+
 ## Build & rilis
 
 Lihat [docs/RELEASING.md](docs/RELEASING.md). Ringkasnya: fmt +
 clippy (termasuk target Windows) + tes, cross-compile
 `cargo xwin build --release --target x86_64-pc-windows-msvc` dari
 Linux, kemas zip + exe lepas, masing-masing `.sha256`, rilis
-prerelease per milestone di GitHub, CI Windows sebagai verifikasi.
+prerelease per milestone di GitHub, CI Windows sebagai verifikasi
+dan pengompilasi/pengunggah installer Setup + SHA-256 pada tag.
 Sejak milestone 1.1 pengguna update dari dalam aplikasi (dua klik);
 unduh manual hanya untuk memasang 1.1 pertama kali.
 
@@ -628,8 +706,10 @@ sungguhan), dan hover toolbar otomatis asli (posisi kursor
 di atas WebView2, gerbang jendela depan, Ctrl+Shift+H dari
 halaman, drag title bar), isolasi InPrivate asli (login
 privat vs biasa, bersih setelah tab privat terakhir tutup),
-jeda/lanjut/batal unduhan asli, Find native, dan ZoomFactor
-asli **tidak bisa dites dari Linux** — hanya
+jeda/lanjut/batal unduhan asli, Find native, ZoomFactor
+asli, installer Inno Setup, pipe single-instance antar-proses,
+registrasi/status browser default, dan deep link Pengaturan
+Aplikasi default **tidak bisa dites dari Linux** — hanya
 terkompilasi; logika murninya teruji unit. Mesin
 adblock dan perakitan scriptlet teruji di Linux dengan daftar serta
 sumber daya sungguhan; hasil anti-iklan YouTube tetap hanya terbukti

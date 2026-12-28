@@ -151,17 +151,46 @@ notifikasi maks 400 dan strip bawah yang dipesan hanya
 mulai), maks tampil 2 (halaman WebView2 persegi
 panjang, strip tetap
 selebar jendela tetapi jauh lebih pendek).
-Tes isolasi privat dan fitur harian masih pending.
-Iklan first-party tetap kucing-kucingan tanpa
+Uji laptop 5.2.1 disetujui pemilik ("okay bisa di
+lanjut", 2026-12-29). Milestone 6 — **installer +
+browser default** (disetujui pemilik 2026-12-29):
+installer Inno Setup per-pengguna ke
+`%LOCALAPPDATA%\Programs\YukiSurf` tanpa admin
+(shortcut Start Menu, Desktop opsional tidak tercentang,
+jalankan setelah instal opsional, uninstaller menanyakan
+hapus data dengan bawaan simpan, belum ditandatangani
+jadi SmartScreen mungkin memperingatkan), satu instance
+saja (klik link di aplikasi lain / buka berkas .html /
+klik shortcut lagi membuka tab baru di jendela yang
+berjalan dan memfokuskannya, lewat mutex + named pipe;
+serah-terima updater `--after-update` tidak deadlock),
+registrasi browser default HKCU (StartMenuInternet +
+Capabilities http/https + .htm/.html, ProgId
+YukiSurfHTML, RegisteredApplications) ditulis installer
+dan tombol Pengaturan > Umum "Jadikan browser default"
+yang membuka Pengaturan Aplikasi default Windows —
+Windows 11 mewajibkan pilihan akhir oleh pengguna,
+status default dibaca jujur dari UserChoice. CI
+mengompilasi installer tiap push dan mengunggah
+Setup + SHA-256 ke rilis tag (total 6 aset bersama
+exe/zip). Setelah tes instal/default/uninstall di
+laptop pemilik lolos, v0.1.0 dikunci sebagai rilis
+penuh. Tes isolasi privat dan fitur harian masih
+pending. Iklan first-party tetap kucing-kucingan tanpa
 jaminan 100%.
 CNAME uncloaking ditunda (ongkos latensi/privasi DNS).
 Lihat [ROADMAP.md](ROADMAP.md).
 
 ## Menjalankan
 
-Unduh zip dari GitHub Releases, ekstrak, jalankan `YukiSurf.exe`.
+Unduh `YukiSurf-Setup-v<versi>.exe` dari GitHub Releases dan
+jalankan (per-pengguna, tanpa admin; belum ditandatangani, jadi
+SmartScreen mungkin memberi peringatan — More info > Run anyway),
+atau unduh zip portable, ekstrak, jalankan `YukiSurf.exe`.
 Versi berikutnya cukup lewat Pengaturan > Pembaruan di dalam
-aplikasi.
+aplikasi. Untuk menjadikannya browser default: Pengaturan >
+Umum > "Jadikan browser default", lalu pilih YukiSurf di
+Pengaturan Aplikasi default Windows yang terbuka.
 Butuh komponen WebView2 resmi Microsoft; di Windows 11 umumnya sudah
 terpasang, di sebagian edisi LTSC mungkin belum — YukiSurf akan
 menampilkan halaman bantuan dengan tombol unduh resminya dan tidak

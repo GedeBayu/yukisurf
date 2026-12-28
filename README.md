@@ -118,9 +118,14 @@ baris pendek rata tengah. Toolbar dipadatkan di jendela
 sempit. 5.1.1: judul item daftar (Riwayat/Bookmark/
 Unduhan) rata kiri konsisten apa pun panjangnya — judul
 pendek sebelumnya rata tengah; lebar tab seragam persis
-(maks 220, minimum 110 lalu scroll) dengan tombol tutup
-selalu di posisi yang sama. Perilaku fitur milestone 5
-tidak berubah; tes
+dengan tombol tutup selalu di posisi yang sama. 5.1.2:
+judul tab benar-benar rata kiri (label berlebar tetap
+sebelumnya tetap tengah karena layout add_sized), ruang
+kanan strip diukur dari label nyata, tab menyusut seragam
+sampai lantai 92 lalu strip scroll horizontal dengan roda
+mouse, tab aktif digeser masuk tampilan, tombol + selalu
+terlihat, dan menu daftar semua tab saat overflow.
+Perilaku fitur milestone 5 tidak berubah; tes
 isolasi privat dan fitur harian di laptop masih pending.
 Iklan first-party tetap kucing-kucingan tanpa
 jaminan 100%.

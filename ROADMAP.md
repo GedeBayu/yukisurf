@@ -339,7 +339,12 @@ paragraf Tab privat justified bercelah.
       picker/saran/find/toolbar sempit pola sama diperbaiki
 - [x] 5.1.1: judul item daftar rata kiri konsisten
       (judul pendek tidak lagi rata tengah); lebar tab
-      seragam 110..=220, tutup selalu posisi sama
+      seragam, tutup selalu posisi sama
+- [x] 5.1.2: judul tab/list rata kiri sejati (add_sized
+      centered, halign tidak cukup — pakai left_label);
+      ruang kanan strip terukur; lantai tab 92, overflow
+      scroll roda mouse + tab aktif digeser masuk + tombol
+      + selalu terlihat + menu daftar semua tab
 - [ ] Konfirmasi laptop pemilik: tiga panel + tab privat
       fullscreen dan jendela sempit vs screenshot lama
 

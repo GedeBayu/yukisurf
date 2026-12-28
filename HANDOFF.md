@@ -194,11 +194,29 @@ tanpa mulai dari nol. Baca juga [ROADMAP.md](ROADMAP.md).
   tengah sementara judul panjang rata kiri (screenshot
   pemilik); diterapkan ke Riwayat/Bookmark/Unduhan/
   saran alamat/pemicu/mini player/izin. Lebar tab
-  seragam `uniform_tab_width` 110..=220 + judul
+  seragam `uniform_tab_width` + judul
   `tab_title_width` sisa persis: label judul tab berlebar
   bebas mendorong frame melebar mengikuti judul panjang,
   jangan kembalikan; indikator mengurangi judul, bukan
-  melebarkan tab.
+  melebarkan tab. **5.1.2**: halign saja TIDAK cukup —
+  `ui.add_sized` memakai layout centered_and_justified
+  sehingga label pendek tetap tengah (screenshot pemilik
+  "Tab baru" menggantung tengah; judul Riwayat pendek
+  juga). Label berlebar tetap wajib `left_label` (kotak
+  tetap + layout kiri-ke-kanan), jangan kembalikan ke
+  add_sized+halign. Strip tab: ruang kanan diukur dari
+  label nyata (`toolbar_label_width`), rencana murni
+  `tab_strip_plan` (snowflake + area scroll + tombol +
+  selalu di luar scroll + tombol daftar tab saat
+  overflow dianggarkan dari area), lantai tab 92
+  (`TAB_WIDTH_MIN`), overflow scroll horizontal roda
+  mouse, tab aktif digeser masuk via
+  `tab_scroll_offset` saat activate/overflow baru,
+  menu daftar tab Popup::menu CloseOnClickOutside
+  (klik pindah menutup, × tetap terbuka). Tab sempit
+  <150 label "Privat" dan <130 pin disembunyikan agar
+  isi tidak meluber; jendela <900 judul mini player
+  disembunyikan.
 - `src/theme.rs` — palet Yukino Glass + snowflake gambar manual.
 - `tools/make_icon.py` — ikon programatis (navy, Y ice-blue,
   snowflake) ke `assets/yukisurf.png` + `.ico` multi-ukuran;

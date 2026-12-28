@@ -1,5 +1,36 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.5.1.2 — Strip tab banyak tab
+
+Screenshot pemilik: 5 tab, judul tab pertama terpotong
+dan judul "Tab baru" rata tengah menggantung dengan ruang
+judul terbuang. Akar masalah rata tengah: `ui.add_sized`
+memakai layout centered_and_justified, jadi label pendek
+tetap tengah walau `.halign(Align::Min)` — perbaikan
+5.1.1 karena itu belum benar-benar bekerja untuk label
+berlebar tetap. Sekarang label judul tab, Riwayat,
+Bookmark, mini player, dan pemicu Mode Beku memakai
+`left_label` (kotak lebar tetap, layout kiri-ke-kanan)
+dan benar-benar rata kiri apa pun panjangnya.
+
+- Ruang kanan strip (mini player + tombol label) diukur
+  dari lebar teks nyata, bukan tebakan tetap yang
+  membuang ±100px; judul tab dapat ruang lebih.
+- Lebar tab seragam maks 220, menyusut rata sampai lantai
+  92 (turun dari 110) supaya lebih banyak tab muat;
+  judul penuh di tooltip hover. Di tab sempit label
+  "Privat" dan pin disembunyikan (gembok/tooltip tetap)
+  agar isi tidak meluber.
+- Overflow: strip scroll horizontal (roda mouse di atas
+  strip menggeser), tab aktif digeser masuk tampilan saat
+  berpindah/buka tab baru, tombol + selalu terlihat di
+  luar area scroll, dan tombol daftar tab (chevron)
+  membuka menu semua tab — klik pindah, × tutup, menu
+  tetap terbuka saat menutup.
+- Jendela sangat sempit (<900) judul mini player
+  disembunyikan, kontrol tetap; tombol kanan tidak
+  terpotong. Perilaku fitur/data tidak berubah.
+
 ## v0.1.0-milestone.5.1.1 — Judul daftar rata kiri
 
 Screenshot pemilik 5.1: judul Riwayat panjang rata kiri

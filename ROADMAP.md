@@ -387,6 +387,19 @@ pemberitahuan dan folder belum dipisah per jenis berkas.
       dialog, Nanti lalu Mulai, Batal, toggle mati,
       notifikasi selesai, unduhan privat
 
+### Milestone 5.2.1 — Layout dialog + notifikasi (selesai dibangun)
+
+- [x] Kartu dialog kompak maks 620 di tengah area
+      konten, isian mengisi lebar kartu (geometri murni
+      dites 1920/1280/800/480); kartu 5.2 melebar ±975
+      kiri atas dengan kanan kosong
+- [x] Kartu notifikasi maks 400, strip dipesan 92/1
+      kartu (dari 106), satu kartu per unduhan (selesai
+      menggantikan mulai), maks tampil 2; strip tetap
+      selebar jendela karena HWND persegi panjang
+- [ ] Konfirmasi laptop pemilik: dialog di tengah,
+      notifikasi tidak lagi strip lebar tinggi
+
 ## Tertunda / belum dijadwalkan
 
 - Workspace/profil berganda, split view, reader mode, penerjemah

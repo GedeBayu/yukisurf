@@ -140,8 +140,18 @@ ringkas) dan selesai/gagal (Buka berkas/folder);
 dijeda dengan tombol Mulai. Nama bentrok unik (1), (2).
 Unduhan privat masuk folder kategorinya tetapi nama/
 alamat tidak masuk log/riwayat persisten.
-Tes isolasi privat, fitur harian, dan unduhan gaya IDM
-di laptop masih pending.
+Uji laptop 5.2 (2026-12-28): dialog Compressed +
+folder Downloads\Compressed dan notifikasi selesai
+pojok kanan terbukti jalan; pemilik meminta kartu
+dialog dirapikan kompak di tengah dan area notifikasi
+diperkecil — 5.2.1: kartu dialog maks 620 di tengah
+area konten dengan isian mengisi lebar kartu, kartu
+notifikasi maks 400 dan strip bawah yang dipesan hanya
+92, satu kartu per unduhan (selesai menggantikan
+mulai), maks tampil 2 (halaman WebView2 persegi
+panjang, strip tetap
+selebar jendela tetapi jauh lebih pendek).
+Tes isolasi privat dan fitur harian masih pending.
 Iklan first-party tetap kucing-kucingan tanpa
 jaminan 100%.
 CNAME uncloaking ditunda (ongkos latensi/privasi DNS).

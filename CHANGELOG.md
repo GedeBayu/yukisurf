@@ -1,5 +1,35 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.5.2.1 — Layout dialog + notifikasi unduhan
+
+Uji laptop 5.2 pemilik (screenshot 2026-12-28): dialog
+Compressed + Downloads\Compressed dan notifikasi
+"Unduhan selesai" terbukti jalan, tetapi kartu dialog
+melebar ±975 di kiri atas dengan isian hanya ±560
+(kanan kartu kosong) dan area notifikasi berupa strip
+gelap selebar jendela. Pemilik: rapikan kartu dialog
+kompak di tengah dan perbaiki area notifikasi.
+
+- Kartu dialog dikunci rect geometri murni
+  (`download_dialog_rect`, dites): maks 620, di tengah
+  horizontal + vertikal area konten (1920: kiri 650;
+  1280/800: 620 tengah; 480: 448 margin 16), isian
+  588 mengisi lebar dalam kartu persis. Penyebab lama:
+  Frame di dalam vertical_centered tidak dikunci
+  rect-nya sehingga melebar mengikuti layout.
+- Kartu notifikasi maks 400 (dari 460), padding dalam
+  12, strip bawah yang dipesan 92 untuk 1 kartu (dari
+  106), maks tampil 2 = 178.
+- Satu kartu per unduhan: selesai/gagal menggantikan
+  kartu mulai berkas yang sama (screenshot pemilik
+  13:59: dua kartu bertumpuk), antre dibatasi 4. Jujur soal batasnya: halaman
+  WebView2 adalah HWND persegi panjang (airspace),
+  tidak bisa berbentuk L mengelilingi kartu, jadi
+  strip tetap selebar jendela — yang diperkecil
+  tingginya dan lebar kartunya; overlay egui biasa
+  akan tertutup halaman.
+- Perilaku 5.2 lain tidak berubah. 86 unit test.
+
 ## v0.1.0-milestone.5.2 — Unduhan gaya IDM
 
 Pemilik menguji unduhan (zip 224,6 KB selesai, panel

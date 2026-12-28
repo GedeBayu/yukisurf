@@ -583,13 +583,27 @@ konfigurasi IDM-nya. Mekanisme wajib dipertahankan:
   sebentar): overlay egui biasa akan tertutup HWND
   halaman, jangan ganti ke Area melayang. Maks tampil
   3, hilang otomatis, toolbar tersembunyi tidak dipaksa.
+  5.2.1 (screenshot pemilik: dialog ±975 kiri atas isian
+  560, strip notifikasi selebar jendela 106): kartu
+  dialog dikunci `download_dialog_rect` maks 620 tengah
+  area konten, isian mengisi lebar dalam kartu — jangan
+  kembalikan Frame tanpa rect terkunci di
+  vertical_centered. Kartu notifikasi maks 400, strip
+  `download_notification_geometry` 92/1 kartu, satu
+  kartu per unduhan (`upsert_download_notification`:
+  selesai/gagal menggantikan mulai, antre maks 4,
+  tampil maks 2); strip
+  tetap selebar jendela karena HWND persegi panjang
+  tidak bisa berbentuk L — jangan klaim bisa.
 - Privat: dialog/notifikasi sesi boleh menyebut nama,
   log TIDAK menyebut nama/alamat privat (diperketat
   5.2; sebelumnya nama masuk log), riwayat persisten
   tetap tanpa unduhan privat, folder kategori sama.
-- Belum teruji Windows: deferral dialog asli, Pause
-  antrean asli, SHBrowseForFolderW, notifikasi vs
-  airspace, folder kategori di Downloads pemilik.
+- Teruji laptop 5.2: dialog Compressed +
+  Downloads\Compressed, notifikasi selesai pojok kanan
+  toolbar tersembunyi. Belum teruji: Pause antrean
+  asli, SHBrowseForFolderW, folder kategori lain,
+  layout 5.2.1 di layar pemilik.
 
 ## Build & rilis
 

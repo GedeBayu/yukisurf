@@ -188,6 +188,34 @@ fn left_label(ui: &mut egui::Ui, size: [f32; 2], label: egui::Label) -> egui::Re
     .inner
 }
 
+/// Geometri kartu dialog unduhan (5.2.1): kartu kompak maks
+/// 620 di tengah area konten horizontal + vertikal, margin
+/// tepi 16; kolom isian mengisi lebar dalam kartu persis
+/// (620-32 margin kartu = 588), tidak ada kanan kosong.
+/// Screenshot 5.2: kartu melebar ±975 di kiri atas karena
+/// Frame di dalam vertical_centered tidak dikunci rect-nya,
+/// sedang isian hanya 560. Tinggi 372 = perkiraan isi;
+/// pesan error membuat kartu tumbuh ke bawah dari titik itu.
+fn download_dialog_rect(area: egui::Rect) -> egui::Rect {
+    let width = (area.width() - 32.0).clamp(280.0, 620.0).min(area.width());
+    let height = 372.0_f32.min(area.height());
+    egui::Rect::from_center_size(area.center(), egui::vec2(width, height))
+}
+
+/// Geometri notifikasi unduhan (5.2.1): kartu kompak maks
+/// 400 di pojok kanan bawah, strip yang dipesan hanya
+/// setinggi kartu + margin kecil. WebView2 adalah HWND
+/// persegi panjang (airspace): halaman tidak bisa berbentuk
+/// L, jadi strip bawah tetap selebar jendela — yang
+/// diperkecil adalah tingginya (106 -> 92 untuk 1 kartu di
+/// 5.2.1) dan lebar kartunya (460 -> 400), bukan
+/// menyembunyikan kartunya di balik halaman.
+fn download_notification_geometry(available_width: f32, shown: usize) -> (f32, f32) {
+    let card_width = (available_width - 24.0).clamp(260.0, 400.0);
+    let strip_height = 86.0 * shown.max(1) as f32 + 6.0;
+    (card_width, strip_height)
+}
+
 /// Lebar teks label toolbar untuk menganggarkan ruang kanan
 /// strip tab dari ukuran nyata, bukan tebakan tetap yang
 /// membuang ruang judul tab (5.1.2).
@@ -534,8 +562,21 @@ struct PendingDownloadDialog {
     error: Option<String>,
 }
 
+/// Satu kartu per unduhan (5.2.1): notifikasi selesai/
+/// gagal MENGGANTIKAN kartu mulai unduhan yang sama,
+/// bukan bertumpuk dua kartu (screenshot pemilik 13:59).
+/// Antre dibatasi 4, tampil maks 2 supaya area cadangan
+/// bawah tidak membesar.
+fn upsert_download_notification(list: &mut Vec<DownloadNotification>, note: DownloadNotification) {
+    list.retain(|n| n.download_id != note.download_id);
+    list.push(note);
+    while list.len() > 4 {
+        list.remove(0);
+    }
+}
+
 /// Kartu notifikasi unduhan pojok bawah (5.2), hilang
-/// otomatis; antre bila banyak (maks tampil 3).
+/// otomatis; satu per unduhan, maks tampil 2 (5.2.1).
 struct DownloadNotification {
     id: u64,
     download_id: u64,
@@ -1556,19 +1597,18 @@ impl YukiSurfApp {
     ) {
         let id = self.next_notification_id;
         self.next_notification_id += 1;
-        self.download_notifications.push(DownloadNotification {
-            id,
-            download_id,
-            title,
-            body,
-            target_path,
-            finished,
-            expires: Instant::now() + Duration::from_secs(secs),
-        });
-        // Antre wajar: buang notifikasi tertua bila banjir.
-        while self.download_notifications.len() > 6 {
-            self.download_notifications.remove(0);
-        }
+        upsert_download_notification(
+            &mut self.download_notifications,
+            DownloadNotification {
+                id,
+                download_id,
+                title,
+                body,
+                target_path,
+                finished,
+                expires: Instant::now() + Duration::from_secs(secs),
+            },
+        );
     }
 
     /// Jawab dialog unduhan terdepan: Start/Nanti/Batal.
@@ -5809,11 +5849,17 @@ impl YukiSurfApp {
         let queued = self.download_queue.len();
         let mut action: Option<&'static str> = None;
         let mut pick_folder = false;
-        ui.add_space(36.0);
-        ui.vertical_centered(|ui| {
-            theme::glass_card().show(ui, |ui| {
+        let area = ui.max_rect();
+        let card_rect = download_dialog_rect(area);
+        ui.add_space((card_rect.top() - area.top()).max(0.0));
+        ui.horizontal_top(|ui| {
+            ui.add_space((card_rect.left() - area.left()).max(0.0));
+            ui.vertical(|ui| {
+                ui.set_width(card_rect.width());
+                theme::glass_card().show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - 64.0).clamp(280.0, 560.0));
+                    // Isian mengisi lebar dalam kartu persis.
+                    ui.set_width((card_rect.width() - 32.0).max(240.0));
                     ui.spacing_mut().item_spacing.y = 7.0;
                     ui.label(
                         egui::RichText::new("Unduh berkas ini?")
@@ -5968,6 +6014,7 @@ impl YukiSurfApp {
                         .wrap(),
                     );
                 });
+                });
             });
         });
         if pick_folder {
@@ -6019,7 +6066,7 @@ impl YukiSurfApp {
         let shown: Vec<DownloadNotification> = self
             .download_notifications
             .iter()
-            .take(3)
+            .take(2)
             .map(|n| DownloadNotification {
                 id: n.id,
                 download_id: n.download_id,
@@ -6035,75 +6082,79 @@ impl YukiSurfApp {
         let mut open_panel = false;
         ui.horizontal(|ui| {
             // Dorong kartu ke pojok kanan.
-            let card_width = (ui.available_width() - 16.0).clamp(260.0, 460.0);
-            ui.add_space((ui.available_width() - card_width - 8.0).max(0.0));
+            let (card_width, _) = download_notification_geometry(ui.available_width(), shown.len());
+            ui.add_space((ui.available_width() - card_width - 12.0).max(0.0));
             ui.vertical(|ui| {
                 ui.set_width(card_width);
                 for note in &shown {
-                    theme::glass_card().show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(card_width - 24.0);
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(&note.title).strong().color(theme::TEXT),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("Tutup").clicked() {
-                                            close_id = Some(note.id);
+                    theme::glass_card()
+                        .inner_margin(egui::Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(card_width - 24.0);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&note.title)
+                                            .strong()
+                                            .color(theme::TEXT),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("Tutup").clicked() {
+                                                close_id = Some(note.id);
+                                            }
+                                        },
+                                    );
+                                });
+                                // Progres ringkas unduhan berjalan.
+                                let mut body = note.body.clone();
+                                if !note.finished {
+                                    if let Some(record) =
+                                        self.downloads.iter().find(|d| d.id == note.download_id)
+                                    {
+                                        if record.status == DownloadStatus::Running {
+                                            body = format!(
+                                                "{} — {}",
+                                                record.file_name,
+                                                download_progress_text(
+                                                    record.received_bytes,
+                                                    record.total_bytes,
+                                                    None,
+                                                )
+                                            );
                                         }
-                                    },
-                                );
-                            });
-                            // Progres ringkas unduhan berjalan.
-                            let mut body = note.body.clone();
-                            if !note.finished {
-                                if let Some(record) =
-                                    self.downloads.iter().find(|d| d.id == note.download_id)
-                                {
-                                    if record.status == DownloadStatus::Running {
-                                        body = format!(
-                                            "{} — {}",
-                                            record.file_name,
-                                            download_progress_text(
-                                                record.received_bytes,
-                                                record.total_bytes,
-                                                None,
-                                            )
-                                        );
                                     }
                                 }
-                            }
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(body).small().color(theme::TEXT_DIM),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(body).small().color(theme::TEXT_DIM),
+                                    )
+                                    .truncate()
+                                    .halign(egui::Align::Min),
                                 )
-                                .truncate()
-                                .halign(egui::Align::Min),
-                            )
-                            .on_hover_text(&note.body);
-                            ui.horizontal_wrapped(|ui| {
-                                if note.finished && !note.target_path.is_empty() {
-                                    if ui.small_button("Buka berkas").clicked() {
-                                        open_path = Some(note.target_path.clone());
+                                .on_hover_text(&note.body);
+                                ui.horizontal_wrapped(|ui| {
+                                    if note.finished && !note.target_path.is_empty() {
+                                        if ui.small_button("Buka berkas").clicked() {
+                                            open_path = Some(note.target_path.clone());
+                                        }
+                                        if ui.small_button("Buka folder").clicked() {
+                                            open_path = Some(
+                                                std::path::Path::new(&note.target_path)
+                                                    .parent()
+                                                    .map(|p| p.display().to_string())
+                                                    .unwrap_or_else(|| note.target_path.clone()),
+                                            );
+                                        }
+                                    } else if ui.small_button("Lihat unduhan").clicked() {
+                                        open_panel = true;
                                     }
-                                    if ui.small_button("Buka folder").clicked() {
-                                        open_path = Some(
-                                            std::path::Path::new(&note.target_path)
-                                                .parent()
-                                                .map(|p| p.display().to_string())
-                                                .unwrap_or_else(|| note.target_path.clone()),
-                                        );
-                                    }
-                                } else if ui.small_button("Lihat unduhan").clicked() {
-                                    open_panel = true;
-                                }
+                                });
                             });
                         });
-                    });
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                 }
             });
         });
@@ -8023,9 +8074,10 @@ impl eframe::App for YukiSurfApp {
         }
 
         if !self.download_notifications.is_empty() {
-            let shown = self.download_notifications.len().min(3) as f32;
+            let shown = self.download_notifications.len().min(2);
+            let (_, strip_height) = download_notification_geometry(ui.available_width(), shown);
             egui::Panel::bottom("download-notifications")
-                .exact_size(98.0 * shown + 8.0)
+                .exact_size(strip_height)
                 .frame(egui::Frame::new().fill(theme::BG))
                 .show_separator_line(false)
                 .show(ui, |ui| self.download_notifications_strip(ui));
@@ -8695,11 +8747,74 @@ fn select_all_address(ctx: &egui::Context, id: egui::Id, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        daily_panel_layout, filter_table_columns, settings_body_height, settings_layout,
-        split_columns, tab_scroll_offset, tab_strip_content_width, tab_strip_plan, tab_title_width,
-        uniform_tab_width, SettingsCategory, SETTINGS_GAP, SETTINGS_PAGE_PADDING,
-        SETTINGS_SIDEBAR_WIDTH, TAB_GAP, TAB_WIDTH_MAX, TAB_WIDTH_MIN,
+        daily_panel_layout, download_dialog_rect, download_notification_geometry,
+        filter_table_columns, settings_body_height, settings_layout, split_columns,
+        tab_scroll_offset, tab_strip_content_width, tab_strip_plan, tab_title_width,
+        uniform_tab_width, upsert_download_notification, DownloadNotification, SettingsCategory,
+        SETTINGS_GAP, SETTINGS_PAGE_PADDING, SETTINGS_SIDEBAR_WIDTH, TAB_GAP, TAB_WIDTH_MAX,
+        TAB_WIDTH_MIN,
     };
+
+    #[test]
+    fn download_dialog_card_compact_centered() {
+        // 1920x984 area konten: kartu 620 di tengah persis,
+        // isian 588 mengisi kartu, bukan 975 di kiri atas.
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 76.0), egui::vec2(1920.0, 984.0));
+        let card = download_dialog_rect(area);
+        assert_eq!(card.width(), 620.0);
+        assert_eq!(card.center(), area.center());
+        assert_eq!(card.left(), 650.0);
+        // 1280: tetap 620 tengah. 800: 620 tengah margin 90.
+        for width in [1280.0, 800.0] {
+            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 700.0));
+            let card = download_dialog_rect(area);
+            assert_eq!(card.width(), 620.0);
+            assert_eq!(card.center().x, width / 2.0);
+        }
+        // Sempit 480: kartu 448 margin 16+16, tidak terpotong.
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 700.0));
+        let card = download_dialog_rect(area);
+        assert_eq!(card.width(), 448.0);
+        assert_eq!(card.left(), 16.0);
+    }
+
+    #[test]
+    fn download_notification_card_compact_strip_minimal() {
+        // Kartu maks 400 (bukan 460), strip 1 kartu 92
+        // (bukan 106); maks tampil 2 kartu = 178.
+        assert_eq!(download_notification_geometry(1920.0, 1), (400.0, 92.0));
+        assert_eq!(download_notification_geometry(1280.0, 1), (400.0, 92.0));
+        assert_eq!(download_notification_geometry(800.0, 2), (400.0, 178.0));
+        // Sempit: kartu menyusut dengan margin, lantai 260.
+        assert_eq!(download_notification_geometry(360.0, 1).0, 336.0);
+        assert_eq!(download_notification_geometry(280.0, 1).0, 260.0);
+    }
+
+    #[test]
+    fn download_notification_finished_replaces_started() {
+        let note = |id: u64, download_id: u64, title: &str| DownloadNotification {
+            id,
+            download_id,
+            title: title.to_string(),
+            body: String::new(),
+            target_path: String::new(),
+            finished: title.contains("selesai"),
+            expires: std::time::Instant::now(),
+        };
+        let mut list = Vec::new();
+        upsert_download_notification(&mut list, note(1, 10, "Unduhan dimulai"));
+        upsert_download_notification(&mut list, note(2, 11, "Unduhan dimulai"));
+        // Selesai unduhan 10 menggantikan kartu mulainya.
+        upsert_download_notification(&mut list, note(3, 10, "Unduhan selesai"));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.iter().filter(|n| n.download_id == 10).count(), 1);
+        assert!(list.iter().any(|n| n.title == "Unduhan selesai"));
+        // Banjir dibatasi 4 antre.
+        for i in 0..6 {
+            upsert_download_notification(&mut list, note(10 + i, 20 + i, "Unduhan dimulai"));
+        }
+        assert_eq!(list.len(), 4);
+    }
 
     #[test]
     fn settings_sidebar_wide_window_content_uses_full_width() {

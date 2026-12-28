@@ -15,12 +15,14 @@ use crate::adblock::{
 use crate::address::{fallback_title, resolve_input, SearchEngine, NEW_TAB_URL};
 use crate::daily::{
     address_suggestions, bookmark_add, bookmark_find, bookmark_remove, bookmark_rename,
-    bookmark_search, download_percent, download_progress_text, download_speed_bps,
-    downloads_to_persist, find_count_label, format_bytes, history_record, history_search,
-    history_update_title, inherit_private, log_tab_label, private_session_ended,
+    bookmark_search, category_index_for, default_download_categories, download_percent,
+    download_progress_text, download_speed_bps, downloads_to_persist, find_count_label,
+    format_bytes, history_record, history_search, history_update_title, inherit_private,
+    log_tab_label, parse_extensions, private_session_ended, sanitize_file_name,
     should_persist_permission, should_persist_session_tab, should_persist_zoom,
-    should_record_history, zoom_in, zoom_out, Bookmark, BookmarkAdd, DownloadRecord,
-    DownloadStatus, HistoryEntry, Suggestion, SUGGESTION_LIMIT,
+    should_record_history, unique_file_name, validate_categories, validate_file_name, zoom_in,
+    zoom_out, Bookmark, BookmarkAdd, DownloadCategory, DownloadDecision, DownloadRecord,
+    DownloadStatus, HistoryEntry, Suggestion, DOWNLOAD_DIALOG_TIMEOUT_SECS, SUGGESTION_LIMIT,
 };
 use crate::freeze::{
     compute_state, decide_tab, foreground_info, normalize_trigger, parse_media_control_result,
@@ -28,7 +30,9 @@ use crate::freeze::{
     FreezeReason, FreezeState, ManualOverride, MediaAction, MediaInfo, MediaKeyEvent,
     MediaKeyGuard, TabDecision, TabFreezeInput,
 };
-use crate::store::{Config, CustomRule, Session, SessionTab, SitePermission, Store};
+use crate::store::{
+    user_downloads_dir, Config, CustomRule, Session, SessionTab, SitePermission, Store,
+};
 use crate::theme;
 use crate::toolbar::{
     classify_zone, cursor_client_points, ToolbarAutoHide, ToolbarInput, SHORTCUT_GRACE_MS,
@@ -241,16 +245,18 @@ enum SettingsCategory {
     General,
     Adblock,
     Freeze,
+    Downloads,
     Permissions,
     Update,
     Data,
 }
 
 impl SettingsCategory {
-    const ALL: [SettingsCategory; 6] = [
+    const ALL: [SettingsCategory; 7] = [
         SettingsCategory::General,
         SettingsCategory::Adblock,
         SettingsCategory::Freeze,
+        SettingsCategory::Downloads,
         SettingsCategory::Permissions,
         SettingsCategory::Update,
         SettingsCategory::Data,
@@ -261,6 +267,7 @@ impl SettingsCategory {
             SettingsCategory::General => "Umum",
             SettingsCategory::Adblock => "Adblock",
             SettingsCategory::Freeze => "Mode Beku",
+            SettingsCategory::Downloads => "Unduhan",
             SettingsCategory::Permissions => "Izin situs",
             SettingsCategory::Update => "Pembaruan",
             SettingsCategory::Data => "Data",
@@ -499,9 +506,44 @@ pub struct YukiSurfApp {
     // Strip tab banyak tab (5.1.2): offset scroll terakhir,
     // permintaan geser tab aktif masuk tampilan, dan state
     // overflow untuk tombol daftar tab.
+    // Unduhan gaya IDM (5.2): antrean dialog, notifikasi,
+    // buffer teks ekstensi kategori Pengaturan.
+    download_queue: Vec<PendingDownloadDialog>,
+    download_dialog_shown: Option<(u64, Instant)>,
+    download_notifications: Vec<DownloadNotification>,
+    next_notification_id: u64,
+    download_ext_texts: Vec<String>,
     tab_scroll_offset: f32,
     tab_scroll_to_active: bool,
     tab_strip_overflow: bool,
+}
+
+/// Dialog unduhan gaya IDM yang menunggu jawaban (5.2).
+/// Deferral WebView2 ditahan di web.rs; antre FIFO, satu
+/// tampil, timeout dihitung sejak tampil.
+struct PendingDownloadDialog {
+    req_id: u64,
+    download_id: u64,
+    file_name: String,
+    source_url: String,
+    total_bytes: Option<u64>,
+    private: bool,
+    category_index: usize,
+    folder_text: String,
+    folder_custom: bool,
+    error: Option<String>,
+}
+
+/// Kartu notifikasi unduhan pojok bawah (5.2), hilang
+/// otomatis; antre bila banyak (maks tampil 3).
+struct DownloadNotification {
+    id: u64,
+    download_id: u64,
+    title: String,
+    body: String,
+    target_path: String,
+    finished: bool,
+    expires: Instant,
 }
 
 /// Permintaan izin situs yang menunggu jawaban pengguna.
@@ -553,6 +595,11 @@ impl YukiSurfApp {
                 .collect(),
         );
 
+        let download_ext_texts = config
+            .download_categories
+            .iter()
+            .map(|c| c.extensions.join(" "))
+            .collect();
         let mut app = YukiSurfApp {
             store,
             config,
@@ -634,6 +681,11 @@ impl YukiSurfApp {
             find_error: None,
             focus_find: false,
             private_zoom_by_host: std::collections::HashMap::new(),
+            download_queue: Vec::new(),
+            download_dialog_shown: None,
+            download_notifications: Vec::new(),
+            next_notification_id: 1,
+            download_ext_texts,
             tab_scroll_offset: 0.0,
             tab_scroll_to_active: true,
             tab_strip_overflow: false,
@@ -1440,6 +1492,246 @@ impl YukiSurfApp {
         }
     }
 
+    /// Kategori unduhan efektif: config pengguna bila sah,
+    /// bawaan IDM bila config sedang tidak sah (mis. tengah
+    /// diedit) — unduhan tidak boleh gagal karena edit setengah.
+    fn effective_download_categories(&self) -> Vec<DownloadCategory> {
+        if validate_categories(&self.config.download_categories).is_empty() {
+            self.config.download_categories.clone()
+        } else {
+            default_download_categories()
+        }
+    }
+
+    /// Folder tujuan kategori: Downloads + subfolder bila
+    /// pisah folder menyala, selain itu Downloads langsung.
+    fn category_folder(&self, category: &DownloadCategory) -> std::path::PathBuf {
+        let base = user_downloads_dir();
+        if self.config.download_split_folders && !category.subfolder.trim().is_empty() {
+            base.join(category.subfolder.trim())
+        } else {
+            base
+        }
+    }
+
+    /// Tentukan tujuan akhir unduhan: buat folder (gagal =
+    /// fallback Downloads + catatan jujur), nama unik tidak
+    /// menimpa. Mengembalikan (target, nama akhir, catatan).
+    fn download_target(
+        &self,
+        file_name: &str,
+        folder: &std::path::Path,
+    ) -> (String, String, Option<String>) {
+        let mut note = None;
+        let mut dir = folder.to_path_buf();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            let fallback = user_downloads_dir();
+            note = Some(format!(
+                "Folder tujuan {} gagal dibuat ({e}); unduhan dialihkan ke {}.",
+                dir.display(),
+                fallback.display()
+            ));
+            dir = fallback;
+            let _ = std::fs::create_dir_all(&dir);
+        }
+        let dir_for_exists = dir.clone();
+        let final_name = unique_file_name(file_name, |candidate| {
+            dir_for_exists.join(candidate).exists()
+        });
+        (
+            dir.join(&final_name).display().to_string(),
+            final_name,
+            note,
+        )
+    }
+
+    fn push_download_notification(
+        &mut self,
+        download_id: u64,
+        title: String,
+        body: String,
+        target_path: String,
+        finished: bool,
+        secs: u64,
+    ) {
+        let id = self.next_notification_id;
+        self.next_notification_id += 1;
+        self.download_notifications.push(DownloadNotification {
+            id,
+            download_id,
+            title,
+            body,
+            target_path,
+            finished,
+            expires: Instant::now() + Duration::from_secs(secs),
+        });
+        // Antre wajar: buang notifikasi tertua bila banjir.
+        while self.download_notifications.len() > 6 {
+            self.download_notifications.remove(0);
+        }
+    }
+
+    /// Jawab dialog unduhan terdepan: Start/Nanti/Batal.
+    /// Batal dicatat log + masuk panel sebagai dibatalkan;
+    /// nama/alamat privat tidak masuk log/riwayat persisten.
+    fn answer_download_dialog(&mut self, action: &str) {
+        if self.download_queue.is_empty() {
+            return;
+        }
+        let pending = self.download_queue.remove(0);
+        self.download_dialog_shown = None;
+        if action == "cancel" {
+            if let Some(engine) = self.engine.as_ref() {
+                engine.resolve_download(pending.req_id, None);
+            }
+            let categories = self.effective_download_categories();
+            let category = categories
+                .get(pending.category_index)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| "General".to_string());
+            self.downloads.insert(
+                0,
+                DownloadRecord {
+                    id: pending.download_id,
+                    file_name: pending.file_name.clone(),
+                    source_url: if pending.private {
+                        String::new()
+                    } else {
+                        pending.source_url.clone()
+                    },
+                    target_path: String::new(),
+                    total_bytes: pending.total_bytes,
+                    received_bytes: 0,
+                    status: DownloadStatus::Canceled,
+                    started_unix: now_unix(),
+                    private: pending.private,
+                    interrupt_reason: "dibatalkan di dialog unduhan".to_string(),
+                    category,
+                },
+            );
+            self.save_downloads();
+            if pending.private {
+                self.log_line(
+                    "Unduhan privat dibatalkan di dialog (nama/alamat tidak dicatat).".to_string(),
+                );
+            } else {
+                self.log_line(format!(
+                    "Unduhan dibatalkan di dialog: {} ({})",
+                    pending.file_name, pending.source_url
+                ));
+            }
+            return;
+        }
+        let categories = self.effective_download_categories();
+        let category = categories
+            .get(pending.category_index)
+            .cloned()
+            .unwrap_or_else(|| default_download_categories().pop().unwrap());
+        let folder = if pending.folder_custom {
+            std::path::PathBuf::from(pending.folder_text.trim())
+        } else {
+            self.category_folder(&category)
+        };
+        let clean_name = sanitize_file_name(pending.file_name.trim());
+        let (target_path, final_name, note) = self.download_target(&clean_name, &folder);
+        if let Some(note) = note.clone() {
+            if pending.private {
+                self.log_line(
+                    "Folder kategori unduhan privat gagal dibuat; dialihkan ke folder Downloads."
+                        .to_string(),
+                );
+            } else {
+                self.log_line(note.clone());
+            }
+            self.push_download_notification(
+                pending.download_id,
+                "Folder tujuan dialihkan".to_string(),
+                note,
+                target_path.clone(),
+                true,
+                12,
+            );
+        }
+        let decision = DownloadDecision {
+            target_path,
+            file_name: final_name,
+            category: category.name.clone(),
+            queued: action == "later",
+        };
+        let answered = self
+            .engine
+            .as_ref()
+            .map(|engine| engine.resolve_download(pending.req_id, Some(decision)))
+            .unwrap_or(false);
+        if !answered {
+            if pending.private {
+                self.log_line(
+                    "Dialog unduhan privat dijawab tetapi unduhan sudah tidak menunggu."
+                        .to_string(),
+                );
+            } else {
+                self.log_line(format!(
+                    "Dialog unduhan dijawab tetapi unduhan {} sudah tidak menunggu (mungkin timeout).",
+                    pending.file_name
+                ));
+            }
+        }
+    }
+
+    /// Dialog unduhan terdepan yang diabaikan melewati timeout
+    /// dibatalkan + log, supaya deferral tidak menggantung.
+    /// Tab lain tetap bisa dipakai selama dialog menunggu
+    /// (dialog hanya menggantikan area konten, bukan modal OS).
+    fn expire_download_dialogs(&mut self) {
+        let Some(front) = self.download_queue.first() else {
+            self.download_dialog_shown = None;
+            return;
+        };
+        let req_id = front.req_id;
+        match self.download_dialog_shown {
+            Some((shown_id, since)) if shown_id == req_id => {
+                if since.elapsed() >= Duration::from_secs(DOWNLOAD_DIALOG_TIMEOUT_SECS) {
+                    let private = front.private;
+                    let file_name = front.file_name.clone();
+                    self.answer_download_dialog("cancel");
+                    if private {
+                        self.log_line(
+                            "Dialog unduhan privat tidak dijawab 5 menit; unduhan dibatalkan."
+                                .to_string(),
+                        );
+                    } else {
+                        self.log_line(format!(
+                            "Dialog unduhan {file_name} tidak dijawab 5 menit; unduhan dibatalkan."
+                        ));
+                    }
+                }
+            }
+            _ => {
+                self.download_dialog_shown = Some((req_id, Instant::now()));
+            }
+        }
+    }
+
+    /// Simpan config kategori unduhan hanya bila sah; edit
+    /// tidak sah tampil sebagai error di Pengaturan dan
+    /// config tersimpan terakhir tetap yang sah.
+    fn save_download_categories_if_valid(&mut self) -> Vec<String> {
+        let errors = validate_categories(&self.config.download_categories);
+        if errors.is_empty() {
+            self.save_config();
+        }
+        errors
+    }
+
+    fn resync_download_ext_texts(&mut self) {
+        self.download_ext_texts = self
+            .config
+            .download_categories
+            .iter()
+            .map(|c| c.extensions.join(" "))
+            .collect();
+    }
+
     fn private_tab_count(&self) -> usize {
         self.tabs.iter().filter(|t| t.private).count()
     }
@@ -2226,6 +2518,47 @@ impl YukiSurfApp {
                     self.log_line("Element picker dibatalkan (Esc).".to_string());
                     self.picker_pending = None;
                 }
+                WebEvent::DownloadPrompt {
+                    req_id,
+                    download_id,
+                    file_name,
+                    source_url,
+                    total_bytes,
+                    private,
+                    ..
+                } => {
+                    let categories = self.effective_download_categories();
+                    let category_index = category_index_for(&categories, &file_name).unwrap_or(0);
+                    let folder_text = categories
+                        .get(category_index)
+                        .map(|c| self.category_folder(c).display().to_string())
+                        .unwrap_or_default();
+                    self.download_queue.push(PendingDownloadDialog {
+                        req_id,
+                        download_id,
+                        file_name,
+                        source_url,
+                        total_bytes,
+                        private,
+                        category_index,
+                        folder_text,
+                        folder_custom: false,
+                        error: None,
+                    });
+                    if !self.config.download_ask_before && self.download_queue.len() == 1 {
+                        // Toggle tanya mati: langsung unduh ke
+                        // folder kategori + notifikasi mulai.
+                        // Dialog antrean tetap dipakai sebagai
+                        // jalur keputusan tunggal. Bila dialog
+                        // lama masih menunggu, antrean FIFO
+                        // dihormati, tidak dilompati.
+                        self.answer_download_dialog("start");
+                    } else if private {
+                        self.log_line(
+                            "Dialog unduhan privat menunggu jawaban pengguna.".to_string(),
+                        );
+                    }
+                }
                 WebEvent::DownloadStarted {
                     download_id,
                     file_name,
@@ -2233,6 +2566,8 @@ impl YukiSurfApp {
                     target_path,
                     total_bytes,
                     private,
+                    category,
+                    queued,
                     ..
                 } => {
                     self.downloads.insert(
@@ -2240,22 +2575,52 @@ impl YukiSurfApp {
                         DownloadRecord {
                             id: download_id,
                             file_name: file_name.clone(),
-                            source_url: source_url.clone(),
+                            source_url: if private {
+                                String::new()
+                            } else {
+                                source_url.clone()
+                            },
                             target_path: target_path.clone(),
                             total_bytes,
                             received_bytes: 0,
-                            status: DownloadStatus::Running,
+                            status: if queued {
+                                DownloadStatus::Queued
+                            } else {
+                                DownloadStatus::Running
+                            },
                             started_unix: now_unix(),
                             private,
                             interrupt_reason: String::new(),
+                            category: category.clone(),
                         },
                     );
                     self.download_speeds
                         .insert(download_id, (0, Instant::now(), None));
                     self.save_downloads();
+                    let folder = std::path::Path::new(&target_path)
+                        .parent()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    self.push_download_notification(
+                        download_id,
+                        if queued {
+                            "Unduhan antre (dijeda)".to_string()
+                        } else {
+                            "Unduhan dimulai".to_string()
+                        },
+                        format!("{file_name} — {category} — {folder}"),
+                        target_path.clone(),
+                        false,
+                        6,
+                    );
                     if private {
+                        self.log_line(
+                            "Unduhan privat dimulai (nama/alamat tidak dicatat; berkas tersimpan di folder kategorinya)."
+                                .to_string(),
+                        );
+                    } else if queued {
                         self.log_line(format!(
-                            "Unduhan privat dimulai: {file_name} (berkas tersimpan di folder unduhan, alamat sumber tidak dicatat)."
+                            "Unduhan antre (dijeda, menunggu Mulai): {file_name} -> {target_path}"
                         ));
                     } else {
                         self.log_line(format!("Unduhan dimulai: {source_url} -> {target_path}"));
@@ -2280,7 +2645,7 @@ impl YukiSurfApp {
                             *last_at = Instant::now();
                         }
                     }
-                    let mut finished_log = None;
+                    let mut finished: Option<(String, String, String, bool)> = None;
                     if let Some(record) = self.downloads.iter_mut().find(|d| d.id == download_id) {
                         let was_active = record.status.is_active();
                         record.received_bytes = received_bytes;
@@ -2292,31 +2657,67 @@ impl YukiSurfApp {
                             record.interrupt_reason = interrupt_reason.clone();
                         }
                         if was_active && !status.is_active() {
-                            finished_log = Some(if record.private {
-                                format!("Unduhan privat {}: {}", status.label(), record.file_name)
-                            } else if status == DownloadStatus::Interrupted
-                                && !interrupt_reason.is_empty()
-                            {
-                                format!(
-                                    "Unduhan terputus: {} ({interrupt_reason})",
-                                    record.target_path
-                                )
-                            } else {
-                                format!("Unduhan {}: {}", status.label(), record.target_path)
-                            });
+                            finished = Some((
+                                record.file_name.clone(),
+                                record.target_path.clone(),
+                                record.category.clone(),
+                                record.private,
+                            ));
                         }
                     }
-                    if finished_log.is_some() {
+                    if let Some((file_name, target_path, category, private)) = finished {
                         self.download_speeds.remove(&download_id);
                         self.save_downloads();
-                    }
-                    if let Some(message) = finished_log {
-                        self.log_line(message);
+                        // Notifikasi sesi boleh menyebut nama
+                        // (termasuk privat); log tetap tersamar.
+                        let (title, secs) = match status {
+                            DownloadStatus::Completed => ("Unduhan selesai", 10),
+                            DownloadStatus::Canceled => ("Unduhan dibatalkan", 6),
+                            _ => ("Unduhan terputus", 12),
+                        };
+                        let mut body = format!("{file_name} — {category}");
+                        if status != DownloadStatus::Completed && !interrupt_reason.is_empty() {
+                            body.push_str(&format!(" — {interrupt_reason}"));
+                        }
+                        self.push_download_notification(
+                            download_id,
+                            title.to_string(),
+                            body,
+                            target_path.clone(),
+                            true,
+                            secs,
+                        );
+                        if private {
+                            self.log_line(format!(
+                                "Unduhan privat {} (nama/alamat tidak dicatat).",
+                                status.label()
+                            ));
+                        } else if status == DownloadStatus::Interrupted
+                            && !interrupt_reason.is_empty()
+                        {
+                            self.log_line(format!(
+                                "Unduhan terputus: {target_path} ({interrupt_reason})"
+                            ));
+                        } else {
+                            self.log_line(format!("Unduhan {}: {target_path}", status.label()));
+                        }
                     }
                 }
                 WebEvent::DownloadError {
                     message, private, ..
                 } => {
+                    self.push_download_notification(
+                        0,
+                        "Unduhan gagal".to_string(),
+                        if private {
+                            "Unduhan privat gagal dimulai.".to_string()
+                        } else {
+                            message.clone()
+                        },
+                        String::new(),
+                        true,
+                        12,
+                    );
                     if private {
                         self.log_line(format!("Unduhan privat gagal: {message}"));
                     } else {
@@ -2767,7 +3168,7 @@ impl YukiSurfApp {
             let active_downloads = self
                 .downloads
                 .iter()
-                .filter(|d| d.status == DownloadStatus::Running)
+                .filter(|d| d.status.is_active())
                 .count();
             let downloads_label = if active_downloads > 0 {
                 format!("Unduhan ({active_downloads})")
@@ -4199,6 +4600,7 @@ impl YukiSurfApp {
                     });
             }
             SettingsCategory::Freeze => self.freeze_section(ui, content_width, height),
+            SettingsCategory::Downloads => self.downloads_section(ui, content_width, height),
             SettingsCategory::Permissions => self.permissions_section(ui, content_width, height),
             SettingsCategory::Update => self.update_section(ui, content_width, height),
             SettingsCategory::Data => self.data_section(ui, content_width, height),
@@ -4960,7 +5362,7 @@ impl YukiSurfApp {
                     "Izin kamera, mikrofon, lokasi, dan notifikasi ditanyakan per situs; tanpa jawaban ditolak dan dicatat di log."
                         .to_string(),
                     "Keputusan \"selalu\" bisa dilihat dan dicabut di kategori Izin situs.".to_string(),
-                    "Unduhan masuk ke folder Unduhan pengguna.".to_string(),
+                    "Unduhan masuk folder per kategori jenis berkas di dalam Downloads (Compressed/Documents/Music/Programs/Video/General), diatur di kategori Unduhan.".to_string(),
                 ],
             ),
         ];
@@ -5395,6 +5797,543 @@ impl YukiSurfApp {
         });
     }
 
+    /// Dialog sebelum unduh gaya IDM (5.2): nama bisa diedit,
+    /// ukuran jujur, kategori dropdown, folder + pilih folder
+    /// Windows, URL terpotong/tooltip, Unduh sekarang/Nanti/
+    /// Batal. Rata kiri, kompak, tidak terpotong jendela sempit.
+    fn download_dialog_card(&mut self, ui: &mut egui::Ui) {
+        if self.download_queue.is_empty() {
+            return;
+        }
+        let categories = self.effective_download_categories();
+        let queued = self.download_queue.len();
+        let mut action: Option<&'static str> = None;
+        let mut pick_folder = false;
+        ui.add_space(36.0);
+        ui.vertical_centered(|ui| {
+            theme::glass_card().show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 64.0).clamp(280.0, 560.0));
+                    ui.spacing_mut().item_spacing.y = 7.0;
+                    ui.label(
+                        egui::RichText::new("Unduh berkas ini?")
+                            .strong()
+                            .size(18.0)
+                            .color(theme::TEXT),
+                    );
+                    let pending = &mut self.download_queue[0];
+                    if pending.private {
+                        ui.label(
+                            egui::RichText::new(
+                                "Dari tab privat — nama/alamat tidak dicatat ke log/riwayat.",
+                            )
+                            .small()
+                            .color(theme::ACCENT),
+                        );
+                    }
+                    ui.label(egui::RichText::new("Nama berkas").small().color(theme::TEXT_DIM));
+                    ui.add_sized(
+                        [ui.available_width(), 28.0],
+                        egui::TextEdit::singleline(&mut pending.file_name),
+                    );
+                    let name_error = validate_file_name(&pending.file_name).err();
+                    if let Some(error) = &name_error {
+                        ui.label(egui::RichText::new(error).small().color(theme::WARN));
+                    }
+                    let size_text = match pending.total_bytes {
+                        Some(total) => format!("Ukuran: {}", format_bytes(total)),
+                        None => "Ukuran: tidak diketahui dari server".to_string(),
+                    };
+                    ui.label(egui::RichText::new(size_text).color(theme::TEXT));
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Kategori").small().color(theme::TEXT_DIM),
+                        );
+                        let current = categories
+                            .get(pending.category_index)
+                            .map(|c| c.name.clone())
+                            .unwrap_or_else(|| "General".to_string());
+                        egui::ComboBox::from_id_salt("download-category")
+                            .selected_text(current)
+                            .show_ui(ui, |ui| {
+                                for (index, category) in categories.iter().enumerate() {
+                                    if ui
+                                        .selectable_label(
+                                            pending.category_index == index,
+                                            &category.name,
+                                        )
+                                        .clicked()
+                                        && pending.category_index != index
+                                    {
+                                        pending.category_index = index;
+                                        pending.folder_custom = false;
+                                    }
+                                }
+                            });
+                    });
+                    // Folder mengikuti kategori sampai pengguna
+                    // mengedit/memilih sendiri.
+                    if !pending.folder_custom {
+                        if let Some(category) = categories.get(pending.category_index) {
+                            let base = user_downloads_dir();
+                            let folder = if self.config.download_split_folders
+                                && !category.subfolder.trim().is_empty()
+                            {
+                                base.join(category.subfolder.trim())
+                            } else {
+                                base
+                            };
+                            pending.folder_text = folder.display().to_string();
+                        }
+                    }
+                    ui.label(
+                        egui::RichText::new("Folder tujuan").small().color(theme::TEXT_DIM),
+                    );
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 92.0).max(160.0);
+                        let response = ui.add_sized(
+                            [width, 28.0],
+                            egui::TextEdit::singleline(&mut pending.folder_text),
+                        );
+                        if response.changed() {
+                            pending.folder_custom = true;
+                        }
+                        if ui.button("Pilih folder").clicked() {
+                            pick_folder = true;
+                        }
+                    });
+                    let folder_error = if pending.folder_text.trim().is_empty() {
+                        Some("folder tujuan kosong".to_string())
+                    } else if !std::path::Path::new(pending.folder_text.trim()).is_absolute() {
+                        Some("folder tujuan harus path absolut, mis. C:\\Users\\...\\Downloads".to_string())
+                    } else {
+                        None
+                    };
+                    if let Some(error) = &folder_error {
+                        ui.label(egui::RichText::new(error).small().color(theme::WARN));
+                    }
+                    if let Some(error) = &pending.error {
+                        ui.label(egui::RichText::new(error).small().color(theme::WARN));
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&pending.source_url)
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        )
+                        .truncate()
+                        .halign(egui::Align::Min),
+                    )
+                    .on_hover_text(&pending.source_url);
+                    if queued > 1 {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Ada {} unduhan lain menunggu sesudah ini.",
+                                queued - 1
+                            ))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                        );
+                    }
+                    ui.add_space(4.0);
+                    let can_start = name_error.is_none() && folder_error.is_none();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(can_start, egui::Button::new("Unduh sekarang"))
+                            .clicked()
+                        {
+                            action = Some("start");
+                        }
+                        if ui
+                            .add_enabled(can_start, egui::Button::new("Nanti"))
+                            .on_hover_text(
+                                "Masuk antrean panel Unduhan dalam keadaan dijeda; tekan Mulai di sana.",
+                            )
+                            .clicked()
+                        {
+                            action = Some("later");
+                        }
+                        if ui.button("Batal").clicked() {
+                            action = Some("cancel");
+                        }
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "Tanpa jawaban dalam 5 menit unduhan dibatalkan dan dicatat. Matikan dialog ini di Pengaturan > Unduhan.",
+                            )
+                            .small()
+                            .color(theme::TEXT_DIM),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+        });
+        if pick_folder {
+            match self
+                .engine
+                .as_ref()
+                .map(|engine| engine.pick_download_folder("Pilih folder tujuan unduhan"))
+            {
+                Some(Ok(Some(folder))) => {
+                    if let Some(pending) = self.download_queue.first_mut() {
+                        pending.folder_text = folder;
+                        pending.folder_custom = true;
+                        pending.error = None;
+                    }
+                }
+                Some(Ok(None)) => {}
+                Some(Err(error)) => {
+                    if let Some(pending) = self.download_queue.first_mut() {
+                        pending.error = Some(format!(
+                            "Dialog folder gagal: {error} Edit kolom folder manual."
+                        ));
+                    }
+                    self.log_line(format!("Dialog pilih folder unduhan gagal: {error}"));
+                }
+                None => {
+                    if let Some(pending) = self.download_queue.first_mut() {
+                        pending.error =
+                            Some("Mesin web belum siap; edit kolom folder manual.".to_string());
+                    }
+                }
+            }
+        }
+        if let Some(action) = action {
+            self.answer_download_dialog(action);
+        }
+    }
+
+    /// Strip notifikasi unduhan di bawah konten (5.2): panel
+    /// bawah mengecilkan bounds WebView2 sebentar supaya kartu
+    /// tidak tertutup HWND halaman (airspace), pojok kanan,
+    /// maks 3 tampil, hilang otomatis. Toolbar tersembunyi
+    /// tidak dipaksa tampil oleh notifikasi.
+    fn download_notifications_strip(&mut self, ui: &mut egui::Ui) {
+        let now = Instant::now();
+        self.download_notifications.retain(|n| n.expires > now);
+        if self.download_notifications.is_empty() {
+            return;
+        }
+        let shown: Vec<DownloadNotification> = self
+            .download_notifications
+            .iter()
+            .take(3)
+            .map(|n| DownloadNotification {
+                id: n.id,
+                download_id: n.download_id,
+                title: n.title.clone(),
+                body: n.body.clone(),
+                target_path: n.target_path.clone(),
+                finished: n.finished,
+                expires: n.expires,
+            })
+            .collect();
+        let mut close_id: Option<u64> = None;
+        let mut open_path: Option<String> = None;
+        let mut open_panel = false;
+        ui.horizontal(|ui| {
+            // Dorong kartu ke pojok kanan.
+            let card_width = (ui.available_width() - 16.0).clamp(260.0, 460.0);
+            ui.add_space((ui.available_width() - card_width - 8.0).max(0.0));
+            ui.vertical(|ui| {
+                ui.set_width(card_width);
+                for note in &shown {
+                    theme::glass_card().show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(card_width - 24.0);
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(&note.title).strong().color(theme::TEXT),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("Tutup").clicked() {
+                                            close_id = Some(note.id);
+                                        }
+                                    },
+                                );
+                            });
+                            // Progres ringkas unduhan berjalan.
+                            let mut body = note.body.clone();
+                            if !note.finished {
+                                if let Some(record) =
+                                    self.downloads.iter().find(|d| d.id == note.download_id)
+                                {
+                                    if record.status == DownloadStatus::Running {
+                                        body = format!(
+                                            "{} — {}",
+                                            record.file_name,
+                                            download_progress_text(
+                                                record.received_bytes,
+                                                record.total_bytes,
+                                                None,
+                                            )
+                                        );
+                                    }
+                                }
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(body).small().color(theme::TEXT_DIM),
+                                )
+                                .truncate()
+                                .halign(egui::Align::Min),
+                            )
+                            .on_hover_text(&note.body);
+                            ui.horizontal_wrapped(|ui| {
+                                if note.finished && !note.target_path.is_empty() {
+                                    if ui.small_button("Buka berkas").clicked() {
+                                        open_path = Some(note.target_path.clone());
+                                    }
+                                    if ui.small_button("Buka folder").clicked() {
+                                        open_path = Some(
+                                            std::path::Path::new(&note.target_path)
+                                                .parent()
+                                                .map(|p| p.display().to_string())
+                                                .unwrap_or_else(|| note.target_path.clone()),
+                                        );
+                                    }
+                                } else if ui.small_button("Lihat unduhan").clicked() {
+                                    open_panel = true;
+                                }
+                            });
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+            });
+        });
+        if let Some(id) = close_id {
+            self.download_notifications.retain(|n| n.id != id);
+        }
+        if open_panel {
+            self.panel = Panel::Downloads;
+        }
+        if let Some(path) = open_path {
+            if let Err(error) = crate::web::open_external(&path) {
+                self.log_line(format!("Gagal membuka {path}: {error}"));
+            }
+        }
+    }
+
+    /// Kategori Pengaturan Unduhan (5.2): toggle dialog +
+    /// pisah folder, daftar kategori IDM bisa diedit.
+    /// Layout 3.1.4: dua kolom setinggi penuh, sempit bertumpuk.
+    fn downloads_section(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
+        match split_columns(width, 0.38, 300.0) {
+            Some((left, right)) => {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left, height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.download_settings_controls(ui, left, height),
+                    );
+                    ui.add_space(SETTINGS_GAP);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(right, height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.download_categories_card(ui, right, height),
+                    );
+                });
+            }
+            None => {
+                egui::ScrollArea::vertical()
+                    .id_salt("settings-downloads-scroll")
+                    .auto_shrink([false, false])
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        self.download_settings_controls(ui, width, 300.0);
+                        ui.add_space(SETTINGS_GAP);
+                        self.download_categories_card(ui, width, 520.0);
+                    });
+            }
+        }
+    }
+
+    fn download_settings_controls(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
+        settings_card().show(ui, |ui| {
+            ui.set_width((width - SETTINGS_CARD_PADDING * 2.0).max(160.0));
+            ui.set_min_height((height - SETTINGS_CARD_PADDING * 2.0).max(120.0));
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.label(egui::RichText::new("Unduhan").strong().size(17.0));
+            if ui
+                .checkbox(
+                    &mut self.config.download_ask_before,
+                    "Tanya sebelum mengunduh (dialog gaya IDM)",
+                )
+                .changed()
+            {
+                self.save_config();
+                self.log_line(format!(
+                    "Dialog sebelum unduh {}.",
+                    if self.config.download_ask_before {
+                        "dinyalakan"
+                    } else {
+                        "dimatikan; unduhan langsung ke folder kategorinya"
+                    }
+                ));
+            }
+            if ui
+                .checkbox(
+                    &mut self.config.download_split_folders,
+                    "Pisah folder per kategori jenis berkas",
+                )
+                .changed()
+            {
+                self.save_config();
+            }
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "Folder dasar: {}. Kategori menentukan subfoldernya; General langsung di folder dasar. Folder dibuat otomatis saat dibutuhkan.",
+                        user_downloads_dir().display()
+                    ))
+                    .small()
+                    .color(theme::TEXT_DIM),
+                )
+                .wrap(),
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "\"Nanti\" di dialog memasukkan unduhan ke antrean panel Unduhan dalam keadaan dijeda; tekan Mulai di sana. Nama bentrok diberi akhiran (1), (2), tidak menimpa.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                )
+                .wrap(),
+            );
+            if ui.button("Buka panel Unduhan").clicked() {
+                self.panel = Panel::Downloads;
+            }
+            if ui.button("Reset kategori ke bawaan IDM").clicked() {
+                self.config.download_categories = default_download_categories();
+                self.resync_download_ext_texts();
+                self.save_config();
+                self.log_line("Kategori unduhan direset ke bawaan IDM.".to_string());
+            }
+        });
+    }
+
+    fn download_categories_card(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
+        settings_card().show(ui, |ui| {
+            ui.set_width((width - SETTINGS_CARD_PADDING * 2.0).max(160.0));
+            ui.set_min_height((height - SETTINGS_CARD_PADDING * 2.0).max(120.0));
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.label(egui::RichText::new("Kategori, ekstensi, folder").strong());
+            let errors = validate_categories(&self.config.download_categories);
+            for error in &errors {
+                ui.label(egui::RichText::new(error).small().color(theme::WARN));
+            }
+            if !errors.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "Perubahan tidak sah belum disimpan; unduhan memakai kategori bawaan sampai diperbaiki.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+            }
+            let list_height = (height - 150.0).max(160.0);
+            let mut remove_index: Option<usize> = None;
+            let mut changed = false;
+            // Buffer teks ekstensi sejajar daftar kategori.
+            if self.download_ext_texts.len() != self.config.download_categories.len() {
+                self.resync_download_ext_texts();
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("download-categories")
+                .auto_shrink([false, false])
+                .max_height(list_height)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let count = self.config.download_categories.len();
+                    for index in 0..count {
+                        ui.horizontal(|ui| {
+                            let name_width = (ui.available_width() - 76.0).clamp(120.0, 220.0);
+                            if ui
+                                .add_sized(
+                                    [name_width, 26.0],
+                                    egui::TextEdit::singleline(
+                                        &mut self.config.download_categories[index].name,
+                                    )
+                                    .hint_text("Nama kategori"),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            if count > 1 && ui.small_button("Hapus").clicked() {
+                                remove_index = Some(index);
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("Ekstensi").small().color(theme::TEXT_DIM),
+                            );
+                            let ext_width = (ui.available_width() - 70.0).max(140.0);
+                            if ui
+                                .add_sized(
+                                    [ext_width, 26.0],
+                                    egui::TextEdit::singleline(
+                                        &mut self.download_ext_texts[index],
+                                    )
+                                    .hint_text("zip rar 7z (kosong = sisanya)"),
+                                )
+                                .changed()
+                            {
+                                self.config.download_categories[index].extensions =
+                                    parse_extensions(&self.download_ext_texts[index].clone());
+                                changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("Subfolder").small().color(theme::TEXT_DIM),
+                            );
+                            let sub_width = (ui.available_width() - 78.0).max(140.0);
+                            if ui
+                                .add_sized(
+                                    [sub_width, 26.0],
+                                    egui::TextEdit::singleline(
+                                        &mut self.config.download_categories[index].subfolder,
+                                    )
+                                    .hint_text("kosong = Downloads langsung"),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        ui.separator();
+                    }
+                });
+            if ui.button("Tambah kategori").clicked() {
+                self.config.download_categories.push(DownloadCategory {
+                    name: "Kategori baru".to_string(),
+                    extensions: Vec::new(),
+                    subfolder: "Kategori baru".to_string(),
+                });
+                self.resync_download_ext_texts();
+                changed = true;
+            }
+            if let Some(index) = remove_index {
+                let removed = self.config.download_categories.remove(index);
+                self.resync_download_ext_texts();
+                changed = true;
+                self.log_line(format!("Kategori unduhan \"{}\" dihapus.", removed.name));
+            }
+            if changed {
+                self.save_download_categories_if_valid();
+            }
+        });
+    }
+
     fn downloads_panel(&mut self, ui: &mut egui::Ui) {
         self.daily_panel_frame(ui, "Unduhan", |app, ui, list_height| {
             if app.downloads.is_empty() {
@@ -5510,6 +6449,26 @@ impl YukiSurfApp {
                                 .halign(egui::Align::Min),
                             );
                         }
+                        {
+                            let folder = std::path::Path::new(&record.target_path)
+                                .parent()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default();
+                            let category = if record.category.is_empty() {
+                                "General"
+                            } else {
+                                &record.category
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{category} — {folder}"))
+                                        .small()
+                                        .color(theme::TEXT_DIM),
+                                )
+                                .truncate()
+                                .halign(egui::Align::Min),
+                            );
+                        }
                         if !record.private && !record.source_url.is_empty() {
                             ui.add(
                                 egui::Label::new(
@@ -5528,6 +6487,14 @@ impl YukiSurfApp {
                                         action = Some((record.id, "pause"));
                                     }
                                     if ui.small_button("Batal").clicked() {
+                                        action = Some((record.id, "cancel"));
+                                    }
+                                }
+                                DownloadStatus::Queued => {
+                                    if record.id != 0 && ui.small_button("Mulai").clicked() {
+                                        action = Some((record.id, "resume"));
+                                    }
+                                    if record.id != 0 && ui.small_button("Batal").clicked() {
                                         action = Some((record.id, "cancel"));
                                     }
                                 }
@@ -5574,14 +6541,23 @@ impl YukiSurfApp {
                     _ => Err("mesin web belum siap".to_string()),
                 };
                 match result {
-                    Ok(()) => app.log_line(format!(
-                        "Unduhan {} atas permintaan pengguna.",
-                        match kind {
-                            "pause" => "dijeda",
-                            "resume" => "dilanjutkan",
-                            _ => "dibatalkan",
+                    Ok(()) => {
+                        if kind == "resume" {
+                            if let Some(record) =
+                                app.downloads.iter_mut().find(|d| d.id == download_id)
+                            {
+                                record.status = DownloadStatus::Running;
+                            }
                         }
-                    )),
+                        app.log_line(format!(
+                            "Unduhan {} atas permintaan pengguna.",
+                            match kind {
+                                "pause" => "dijeda",
+                                "resume" => "dimulai/dilanjutkan",
+                                _ => "dibatalkan",
+                            }
+                        ))
+                    }
                     Err(error) => {
                         app.log_line(format!("Kontrol unduhan gagal: {error}"));
                     }
@@ -6900,6 +7876,7 @@ impl YukiSurfApp {
                 && !tab.frozen
                 && self.panel == Panel::None
                 && self.permission_queue.is_empty()
+                && self.download_queue.is_empty()
                 && self.picker_pending.is_none()
                 && !tab.is_new_tab()
                 && !minimized
@@ -6930,6 +7907,9 @@ impl eframe::App for YukiSurfApp {
         self.drain_media_key_events(&ctx);
         self.freeze_tick(&ctx, false);
         self.expire_permissions();
+        self.expire_download_dialogs();
+        self.download_notifications
+            .retain(|n| n.expires > Instant::now());
         self.maybe_auto_update_filters(&ctx);
         self.init_engine_if_needed(&ctx);
         self.egui_shortcuts(&ctx);
@@ -6984,6 +7964,7 @@ impl eframe::App for YukiSurfApp {
                 || self.find_open
                 || self.config.log_open
                 || !self.permission_queue.is_empty()
+                || !self.download_queue.is_empty()
                 || self.picker_pending.is_some()
                 || address_editing
                 || ctx.any_popup_open();
@@ -7041,6 +8022,15 @@ impl eframe::App for YukiSurfApp {
                 .show(ui, |ui| self.find_bar(ui));
         }
 
+        if !self.download_notifications.is_empty() {
+            let shown = self.download_notifications.len().min(3) as f32;
+            egui::Panel::bottom("download-notifications")
+                .exact_size(98.0 * shown + 8.0)
+                .frame(egui::Frame::new().fill(theme::BG))
+                .show_separator_line(false)
+                .show(ui, |ui| self.download_notifications_strip(ui));
+        }
+
         if self.config.log_open {
             egui::Panel::bottom("log-panel")
                 .exact_size(190.0)
@@ -7065,6 +8055,8 @@ impl eframe::App for YukiSurfApp {
                     _ => {
                         if !self.permission_queue.is_empty() {
                             self.permission_card(ui);
+                        } else if !self.download_queue.is_empty() {
+                            self.download_dialog_card(ui);
                         } else if self.picker_pending.is_some() {
                             self.picker_card(ui);
                         } else if self.panel == Panel::Settings {
@@ -7126,11 +8118,10 @@ impl eframe::App for YukiSurfApp {
             || self.checking_update
             || self.installing_update
             || self.filter_busy
-            || self
-                .downloads
-                .iter()
-                .any(|d| d.status == DownloadStatus::Running)
+            || self.downloads.iter().any(|d| d.status.is_active())
             || !self.permission_queue.is_empty()
+            || !self.download_queue.is_empty()
+            || !self.download_notifications.is_empty()
         {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
@@ -7895,6 +8886,7 @@ mod tests {
                 "Umum",
                 "Adblock",
                 "Mode Beku",
+                "Unduhan",
                 "Izin situs",
                 "Pembaruan",
                 "Data"

@@ -78,6 +78,17 @@ pub struct Config {
     /// Zoom tersimpan per host dalam persen (milestone 5).
     /// Tab privat tidak pernah menulis ke sini.
     pub zoom_by_host: Vec<ZoomEntry>,
+    /// Tanya sebelum mengunduh, dialog gaya IDM (5.2).
+    /// Bawaan menyala termasuk config lama (permintaan
+    /// pemilik); pilihan mati persisten dihormati.
+    pub download_ask_before: bool,
+    /// Pisah folder unduhan per kategori jenis berkas (5.2).
+    /// Bawaan menyala; mati = semua langsung ke Downloads.
+    pub download_split_folders: bool,
+    /// Kategori unduhan + ekstensi + subfolder (5.2), bawaan
+    /// persis IDM pemilik, bisa diedit/ditambah/direset.
+    /// Config lama tanpa field ini terbaca bawaan IDM.
+    pub download_categories: Vec<crate::daily::DownloadCategory>,
 }
 
 /// Zoom persisten satu host (persen, 100 = normal).
@@ -156,6 +167,9 @@ impl Default for Config {
             toolbar_auto_hide: true,
             no_history: false,
             zoom_by_host: Vec::new(),
+            download_ask_before: true,
+            download_split_folders: true,
+            download_categories: crate::daily::default_download_categories(),
         }
     }
 }
@@ -203,6 +217,29 @@ pub fn data_dir() -> PathBuf {
         }
     }
     std::env::temp_dir().join("YukiSurf")
+}
+
+/// Folder Downloads pengguna: %USERPROFILE%\Downloads di
+/// Windows, ~/Downloads di Linux. Cadangan folder temp bila
+/// profil tidak diketahui (dinyatakan di log pemanggil).
+pub fn user_downloads_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.trim().is_empty() {
+                return PathBuf::from(profile).join("Downloads");
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home).join("Downloads");
+            }
+        }
+    }
+    std::env::temp_dir()
 }
 
 pub struct Store {
@@ -486,6 +523,12 @@ mod tests {
         // per-host kosong.
         assert!(!loaded.no_history);
         assert!(loaded.zoom_by_host.is_empty());
+        // Config sebelum 5.2: dialog unduhan + pisah folder
+        // menyala, kategori bawaan IDM (6 kategori).
+        assert!(loaded.download_ask_before);
+        assert!(loaded.download_split_folders);
+        assert_eq!(loaded.download_categories.len(), 6);
+        assert_eq!(loaded.download_categories[0].name, "Compressed");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -532,6 +532,65 @@ ukur ulang 10 lagu masih pending.
 - Jangan kembalikan gerbang hover ke fokus egui dan jangan
   animasikan tinggi panel toolbar (lihat src/toolbar.rs).
 
+## Unduhan gaya IDM (milestone 5.2)
+
+Pemilik memilih opsi A (dialog IDM penuh) dari foto
+konfigurasi IDM-nya. Mekanisme wajib dipertahankan:
+
+- `DownloadStarting` SELALU ditahan `GetDeferral`
+  (args+deferral+operasi di thread-local
+  `PENDING_DOWNLOADS` web.rs), shell menerima
+  `WebEvent::DownloadPrompt`, menentukan kategori/
+  folder dari config, menjawab
+  `Engine::resolve_download`: Some =
+  SetResultFilePath+SetHandled(true)+SetCancel(false)+
+  Complete lalu daftar operasi + handler progres;
+  None = SetCancel(true)+SetHandled(true)+Complete.
+  Toggle tanya mati pun lewat jalur ini (shell langsung
+  menjawab start) supaya keputusan tunggal. Deferral
+  gagal = unduh langsung Downloads + log (perilaku lama).
+- "Nanti" (antre): WebView2 tidak bisa menahan operasi
+  sebelum mulai — operasi dimulai lalu `Pause()`
+  segera, tanda di `QUEUED_DOWNLOADS`, Pause dicoba
+  lagi di `emit_download_progress` sampai dijeda
+  teramati, status shell `Queued` label jujur
+  "antre (dijeda)", Mulai = Resume (tanda antre dibuang
+  dulu), Batal = Cancel. Byte masuk >1 MB saat antre =
+  peringatan log sekali (`QUEUED_PAUSE_WARNED`).
+  Jangan klaim antrean tidak mengunduh byte sama sekali.
+- Kategori murni di `daily.rs`
+  (`default_download_categories` persis IDM pemilik
+  termasuk pola awalan `r0*`/`r1*`, `category_index_for`
+  case-insensitive + .tar.gz + query dibuang,
+  `validate_categories`/`validate_subfolder` menolak
+  dobel/traversal/absolut, `sanitize_file_name`,
+  `unique_file_name` mempertahankan .tar.gz).
+  Config `download_ask_before` + `download_split_folders`
+  bawaan menyala termasuk config lama,
+  `download_categories` bawaan IDM; edit tidak sah tidak
+  disimpan dan unduhan memakai bawaan sampai diperbaiki
+  (`effective_download_categories`). Folder kategori
+  gagal dibuat = fallback Downloads + log + notifikasi.
+- Dialog antre FIFO di shell, satu tampil, timeout
+  5 menit sejak tampil (`DOWNLOAD_DIALOG_TIMEOUT_SECS`)
+  lalu batal + log; dialog menggantikan area konten
+  (controller disembunyikan, anti-airspace) dan memaksa
+  toolbar tampil — termasuk saat Beku Penuh supaya bisa
+  dijawab. Pilih folder = SHBrowseForFolderW
+  (feature Win32_UI_Shell_Common), kolom path tetap
+  bisa diedit manual (wajib absolut).
+- Notifikasi panel bawah (mengecilkan bounds WebView2
+  sebentar): overlay egui biasa akan tertutup HWND
+  halaman, jangan ganti ke Area melayang. Maks tampil
+  3, hilang otomatis, toolbar tersembunyi tidak dipaksa.
+- Privat: dialog/notifikasi sesi boleh menyebut nama,
+  log TIDAK menyebut nama/alamat privat (diperketat
+  5.2; sebelumnya nama masuk log), riwayat persisten
+  tetap tanpa unduhan privat, folder kategori sama.
+- Belum teruji Windows: deferral dialog asli, Pause
+  antrean asli, SHBrowseForFolderW, notifikasi vs
+  airspace, folder kategori di Downloads pemilik.
+
 ## Build & rilis
 
 Lihat [docs/RELEASING.md](docs/RELEASING.md). Ringkasnya: fmt +

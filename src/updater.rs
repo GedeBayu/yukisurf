@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 /// (lihat docs/RELEASING.md). Hanya tampil di bagian Pembaruan pada
 /// Pengaturan — pengecualian aturan tanpa-nomor-versi Yukino Glass,
 /// sama seperti FerraTune.
-pub const CURRENT_VERSION: &str = "0.1.0-milestone.5.2.1";
+pub const CURRENT_VERSION: &str = "0.1.0-milestone.6";
 
 const RELEASES_API: &str = "https://api.github.com/repos/GedeBayu/yukisurf/releases?per_page=10";
 const RELEASES_ATOM: &str = "https://github.com/GedeBayu/yukisurf/releases.atom";
@@ -456,7 +456,12 @@ fn install_inner(release: &Release, tx: &Sender<UpdateEvent>) -> Result<(), Stri
     let _ = std::fs::remove_file(&staging);
 
     log(tx, "Membuka ulang YukiSurf versi baru…");
+    // --after-update: instance baru menunggu mutex
+    // single-instance bebas (proses ini sedang keluar),
+    // bukan menyerah sebagai peluncuran kedua. Lihat
+    // instance.rs.
     std::process::Command::new(&current)
+        .arg(crate::instance::AFTER_UPDATE_ARG)
         .spawn()
         .map_err(|e| e.to_string())?;
     log(
@@ -551,6 +556,10 @@ mod tests {
         // Unduhan gaya IDM 5.2 harus ditawarkan ke 5.1.2.
         assert_eq!(
             compare_versions("0.1.0-milestone.5.2", "0.1.0-milestone.5.1.2"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("0.1.0-milestone.6", "0.1.0-milestone.5.2.1"),
             Ordering::Greater
         );
         assert_eq!(

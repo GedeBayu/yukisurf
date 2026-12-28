@@ -1,5 +1,54 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.6 — Installer + browser default
+
+Disetujui pemilik 2026-12-29 setelah 5.2.1 lolos uji
+laptop. Pola installer YukiType yang sudah terbukti,
+diadaptasi untuk browser.
+
+- Installer Inno Setup per-pengguna
+  (`installer/YukiSurf.iss`): pasang ke
+  `%LOCALAPPDATA%\Programs\YukiSurf` tanpa admin,
+  shortcut Start Menu, Desktop opsional (tidak
+  tercentang), jalankan setelah instal opsional,
+  AppMutex meminta YukiSurf yang berjalan menutup
+  sebelum berkas diganti, uninstaller menanyakan hapus
+  data `%LOCALAPPDATA%\YukiSurf` dengan bawaan simpan
+  (uninstall diam juga simpan). Belum ditandatangani
+  kode: SmartScreen mungkin memperingatkan.
+- Satu instance (`src/instance.rs`): mutex bernama per
+  sesi + named pipe. Peluncuran kedua meneruskan
+  URL/berkas .html/.htm dari argumen CLI ke instance
+  berjalan, yang membuka tab baru dan memfokuskan
+  jendelanya (pulih dari minimize); tanpa target cukup
+  fokus. Updater membuka exe baru dengan
+  `--after-update`: instance baru menunggu mutex bebas
+  maks 10 detik, tidak deadlock dan tidak menyerah
+  sebagai instance kedua. Target awal dibuka sebagai
+  tab malas di atas sesi yang dipulihkan.
+- Browser default (`src/default_browser.rs`):
+  registrasi HKCU StartMenuInternet + Capabilities
+  (URLAssociations http/https, FileAssociations
+  .htm/.html), ProgId YukiSurfHTML, RegisteredApplications,
+  OpenWithProgids — ditulis installer dan aplikasi dari
+  daftar yang sama, path exe disegarkan saat start bila
+  registrasi menunjuk folder yang sama (salinan portabel
+  tidak merebut registrasi terpasang). Pengaturan > Umum
+  menampilkan status jujur dari UserChoice Windows dan
+  tombol "Jadikan browser default" yang mendaftarkan
+  ulang lalu membuka Pengaturan Aplikasi default
+  Windows; Windows 11 mewajibkan pilihan akhir oleh
+  pengguna, aplikasi tidak menjanjikan sebaliknya.
+  Semua hasil tercatat di log diagnostik.
+- CI: installer dikompilasi tiap push sebagai verifikasi
+  skrip; push tag `v*` mengunggah
+  `YukiSurf-Setup-v<versi>.exe` + `.sha256` ke rilis tag
+  (menunggu rilis manual muncul, `--clobber`), total
+  6 aset bersama exe/zip + SHA-256.
+- Setelah tes instal/default/uninstall di laptop
+  pemilik lolos (checklist di ROADMAP), v0.1.0 dikunci
+  sebagai rilis penuh.
+
 ## v0.1.0-milestone.5.2.1 — Layout dialog + notifikasi unduhan
 
 Uji laptop 5.2 pemilik (screenshot 2026-12-28): dialog

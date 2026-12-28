@@ -6,7 +6,9 @@ mod address;
 mod app;
 mod clipboard;
 mod daily;
+mod default_browser;
 mod freeze;
+mod instance;
 mod scriptlets;
 mod store;
 mod theme;
@@ -29,6 +31,17 @@ fn window_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    // Milestone 6: satu instance. Argumen URL/berkas .html
+    // (browser default, Explorer) dibuka sebagai tab; bila
+    // instance lain sudah berjalan, target diteruskan ke sana
+    // dan proses ini keluar diam.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let after_update = instance::wants_after_update(args.iter().map(String::as_str));
+    let targets = instance::parse_targets(args.iter().map(String::as_str));
+    let Some(_instance_guard) = instance::acquire(&targets, after_update) else {
+        return Ok(());
+    };
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("YukiSurf")
         .with_inner_size([1280.0, 800.0])
@@ -43,6 +56,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "YukiSurf",
         options,
-        Box::new(|cc| Ok(Box::new(app::YukiSurfApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(app::YukiSurfApp::new(cc, targets)))),
     )
 }

@@ -3,7 +3,12 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
+
+# Dibutuhkan langkah unggah installer ke rilis tag (gh release upload).
+permissions:
+  contents: write
 
 jobs:
   windows:
@@ -21,8 +26,65 @@ jobs:
         run: cargo test
       - name: Build release
         run: cargo build --release
-      - name: Upload YukiSurf.exe
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: YukiSurf-windows
           path: target/release/yukisurf.exe
+      # Installer Inno Setup dikompilasi di setiap push sebagai
+      # verifikasi skrip; pada push tag v* hasilnya diunggah ke
+      # rilis tag itu, melengkapi exe/zip + SHA-256 yang
+      # diunggah manual (total 6 aset). Inno Setup 6 sudah
+      # terpasang di image windows-latest; bila tidak ada,
+      # pasang lewat Chocolatey.
+      - name: Compile installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          } else {
+            $version = "0.1.0-milestone.6"
+          }
+          $exe = Join-Path $env:GITHUB_WORKSPACE "target\release\yukisurf.exe"
+          & $iscc "/DMyAppVersion=$version" "/DMyAppExe=$exe" installer\YukiSurf.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = "dist\YukiSurf-Setup-v$version.exe"
+          if (-not (Test-Path $setup)) { throw "Installer tidak terbentuk: $setup" }
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          "$hash  YukiSurf-Setup-v$version.exe" |
+            Set-Content -Encoding ascii "dist\YukiSurf-Setup-v$version.exe.sha256"
+          Get-Item $setup | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YukiSurf-installer
+          path: |
+            dist/YukiSurf-Setup-*.exe
+            dist/YukiSurf-Setup-*.exe.sha256
+      # Rilis dibuat manual di browser sesaat setelah tag terbit,
+      # jadi tunggu rilisnya ada dulu sebelum mengunggah installer.
+      # --clobber: aset Setup lokal yang sudah diunggah manual akan
+      # diganti pasangan Setup+SHA-256 hasil CI yang konsisten.
+      - name: Upload installer to tag release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.TrimStart("v")
+          $found = $false
+          foreach ($i in 1..30) {
+            gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+            if ($LASTEXITCODE -eq 0) { $found = $true; break }
+            Write-Host "Rilis $tag belum ada, menunggu 20 detik ($i/30)..."
+            Start-Sleep -Seconds 20
+          }
+          if (-not $found) { throw "Rilis $tag tidak muncul dalam 10 menit." }
+          gh release upload $tag `
+            "dist\YukiSurf-Setup-v$version.exe" `
+            "dist\YukiSurf-Setup-v$version.exe.sha256" `
+            --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

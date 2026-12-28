@@ -397,8 +397,65 @@ pemberitahuan dan folder belum dipisah per jenis berkas.
       kartu (dari 106), satu kartu per unduhan (selesai
       menggantikan mulai), maks tampil 2; strip tetap
       selebar jendela karena HWND persegi panjang
-- [ ] Konfirmasi laptop pemilik: dialog di tengah,
+- [x] Konfirmasi laptop pemilik: dialog di tengah,
       notifikasi tidak lagi strip lebar tinggi
+      (disetujui 2026-12-29, "okay bisa di lanjut")
+
+### Milestone 6 — Installer + browser default (selesai dibangun)
+
+Disetujui pemilik 2026-12-29, pola installer YukiType
+yang sudah terbukti di laptop pemilik.
+
+- [x] Installer Inno Setup per-pengguna
+      `%LOCALAPPDATA%\Programs\YukiSurf` tanpa admin,
+      shortcut Start Menu, Desktop opsional tidak
+      tercentang, jalankan setelah instal opsional,
+      uninstaller tanya hapus data `%LOCALAPPDATA%\YukiSurf`
+      bawaan simpan, SmartScreen jujur (belum
+      ditandatangani), AppMutex meminta YukiSurf yang
+      berjalan menutup sebelum berkas diganti
+- [x] Satu instance: mutex bernama + named pipe;
+      peluncuran kedua dengan URL/berkas .html membuka
+      tab baru di jendela berjalan + fokus, tanpa target
+      fokus saja; argumen CLI URL + .html/.htm lokal;
+      updater `--after-update` menunggu mutex bebas
+      (tidak deadlock, tidak menyerah jadi instance kedua)
+- [x] Registrasi browser default HKCU ditulis installer
+      dan aplikasi (sumber kebenaran
+      `src/default_browser.rs::registry_entries`, installer
+      menulis daftar yang sama): StartMenuInternet +
+      Capabilities (http/https, .htm/.html), ProgId
+      YukiSurfHTML, RegisteredApplications,
+      OpenWithProgids; path disegarkan saat start bila
+      sudah terdaftar di folder yang sama
+- [x] Pengaturan > Umum: status default jujur dari
+      UserChoice + tombol "Jadikan browser default"
+      (daftar ulang + buka Pengaturan Aplikasi default
+      Windows; pilihan akhir tetap pengguna, aturan
+      Windows 11) + "Periksa lagi", semua tercatat di log
+- [x] CI mengompilasi installer tiap push; push tag
+      mengunggah Setup + SHA-256 ke rilis tag (6 aset
+      total bersama exe/zip + SHA-256 manual)
+- [ ] Konfirmasi laptop pemilik (sekali jalan):
+      1. Pasang Setup: tanpa admin, masuk
+         `%LOCALAPPDATA%\Programs\YukiSurf`, shortcut
+         Start Menu ada, Desktop hanya bila dicentang,
+         data/pengaturan lama utuh
+      2. Pengaturan > Umum > Jadikan browser default:
+         Pengaturan Windows terbuka, pilih YukiSurf,
+         "Periksa lagi" menunjukkan default
+      3. Klik link di Discord/aplikasi lain: tab baru di
+         jendela YukiSurf yang berjalan (tidak jendela
+         baru), jendela ke depan; ulangi saat diminimalkan
+      4. Buka berkas .html dari Explorer: tab baru
+      5. Klik shortcut YukiSurf lagi: fokus jendela lama
+      6. Update dua klik dari versi terpasang: tetap
+         jalan, sesi/pengaturan utuh (serah-terima mutex)
+      7. Uninstall: tanya hapus data, pilih No = data
+         utuh dan registrasi default bersih; pasang lagi
+         data kembali; (opsional) uninstall pilih Yes =
+         data terhapus
+- [ ] Kunci v0.1.0 rilis penuh setelah tes di atas lolos
 
 ## Tertunda / belum dijadwalkan
 
@@ -407,6 +464,4 @@ pemberitahuan dan folder belum dipisah per jenis berkas.
 - Sinkronisasi antar perangkat, pengelola kata sandi
 - Ekstensi browser (API ekstensi WebView2 terbatas; fitur bawaan
   diprioritaskan)
-- Installer (Inno Setup) setelah MVP lengkap; sebelum itu zip
-  portable per milestone
 - Tanda tangan kode (code signing)

@@ -28,6 +28,11 @@ distribusi utama.
    `YukiSurf.exe` + `YukiSurf.exe.sha256`, tulis catatan rilis
    berbahasa Indonesia: isi, cara menjalankan, dan batas kemampuan
    apa adanya. Perbarui README/HANDOFF/ROADMAP/CHANGELOG.
-5. Installer Inno Setup menyusul untuk rilis MVP lengkap; sebelum
-   itu rilis berupa zip portable. Binary belum ditandatangani kode,
-   jadi Windows SmartScreen mungkin memberi peringatan.
+5. Installer Inno Setup (`installer/YukiSurf.iss`, milestone 6)
+   dikompilasi CI di setiap push; pada push tag `v*` CI mengunggah
+   `YukiSurf-Setup-v<versi>.exe` + `.sha256` ke rilis tag itu
+   (menunggu rilis manual dibuat, `--clobber`), sehingga rilis
+   berisi 6 aset: Setup, zip, exe lepas, masing-masing `.sha256`.
+   Kompilasi lokal di Windows: `ISCC.exe installer\YukiSurf.iss`
+   (memakai `dist\YukiSurf.exe`). Binary belum ditandatangani
+   kode, jadi Windows SmartScreen mungkin memberi peringatan.

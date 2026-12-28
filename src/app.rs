@@ -24,12 +24,14 @@ use crate::daily::{
     zoom_out, Bookmark, BookmarkAdd, DownloadCategory, DownloadDecision, DownloadRecord,
     DownloadStatus, HistoryEntry, Suggestion, DOWNLOAD_DIALOG_TIMEOUT_SECS, SUGGESTION_LIMIT,
 };
+use crate::default_browser::{self, DefaultStatus};
 use crate::freeze::{
     compute_state, decide_tab, foreground_info, normalize_trigger, parse_media_control_result,
     parse_media_info, running_triggers, trigger_matches, AudioDebounce, AudioTransition,
     FreezeReason, FreezeState, ManualOverride, MediaAction, MediaInfo, MediaKeyEvent,
     MediaKeyGuard, TabDecision, TabFreezeInput,
 };
+use crate::instance::{self, InstanceEvent};
 use crate::store::{
     user_downloads_dir, Config, CustomRule, Session, SessionTab, SitePermission, Store,
 };
@@ -544,6 +546,11 @@ pub struct YukiSurfApp {
     tab_scroll_offset: f32,
     tab_scroll_to_active: bool,
     tab_strip_overflow: bool,
+    // Installer + browser default (milestone 6): target dari
+    // peluncuran kedua lewat pipe, status default terakhir
+    // dibaca (disegarkan saat tombol ditekan, bukan tiap frame).
+    instance_rx: Receiver<InstanceEvent>,
+    default_browser_status: DefaultStatus,
 }
 
 /// Dialog unduhan gaya IDM yang menunggu jawaban (5.2).
@@ -599,7 +606,7 @@ struct PendingPermission {
 }
 
 impl YukiSurfApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> YukiSurfApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, initial_targets: Vec<String>) -> YukiSurfApp {
         theme::apply(&cc.egui_ctx);
         let (store, notes) = Store::open();
         let (config, config_notes) = store.load_config();
@@ -620,6 +627,8 @@ impl YukiSurfApp {
             }
         }
         let (tx, rx) = mpsc::channel();
+        let (instance_tx, instance_rx) = mpsc::channel();
+        instance::spawn_listener(instance_tx, cc.egui_ctx.clone());
         let adblock = Arc::new(AdblockShared::new(
             config.adblock_enabled,
             config.adblock_whitelist.clone(),
@@ -730,6 +739,8 @@ impl YukiSurfApp {
             tab_scroll_offset: 0.0,
             tab_scroll_to_active: true,
             tab_strip_overflow: false,
+            instance_rx,
+            default_browser_status: default_browser::status(),
             ctx: cc.egui_ctx.clone(),
         };
         for note in notes
@@ -765,6 +776,36 @@ impl YukiSurfApp {
             let id = app.alloc_id();
             app.tabs.push(Tab::new(id, String::new(), String::new()));
             app.focus_address = true;
+        }
+        // Registrasi browser default: segarkan path exe bila
+        // sudah terdaftar (mis. setelah update di folder
+        // terpasang); salinan portabel tidak merebutnya.
+        if let Some(message) = default_browser::refresh_if_registered() {
+            app.log_line(message);
+            app.default_browser_status = default_browser::status();
+        }
+        // Target dari baris perintah (link aplikasi lain /
+        // berkas .html): tab baru di atas sesi yang dipulihkan.
+        // Bila hanya ada halaman tab baru kosong, target pertama
+        // memakai tab itu supaya tidak ada tab kosong sisa.
+        if !initial_targets.is_empty() {
+            let mut targets = initial_targets.into_iter();
+            if app.tabs.len() == 1 && app.tabs[0].is_new_tab() {
+                if let Some(first) = targets.next() {
+                    app.log_line(format!("Membuka dari peluncuran: {first}"));
+                    // Mesin web belum tentu siap saat start:
+                    // simpan URL di tab (controller malas),
+                    // activate memuatnya begitu mesin siap.
+                    app.tabs[0].title = fallback_title(&first);
+                    app.tabs[0].url = first;
+                    app.focus_address = false;
+                    app.activate(0, true);
+                }
+            }
+            for target in targets {
+                app.log_line(format!("Membuka dari peluncuran: {target}"));
+                app.new_tab(Some(target));
+            }
         }
         app.sync_address_text();
         if app.config.auto_update_check {
@@ -906,6 +947,36 @@ impl YukiSurfApp {
             self.installing_update = false;
             self.update_status = Some(format!("Gagal memulai pemasangan: {e}"));
             self.update_log_line(format!("Gagal memulai pemasangan pembaruan: {e}"));
+        }
+    }
+
+    /// Target dari peluncuran kedua (klik link di aplikasi
+    /// lain, buka .html, klik shortcut lagi): buka tab baru
+    /// dan bawa jendela ke depan. Tanpa target = fokus saja.
+    fn drain_instance_events(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.instance_rx.try_recv() {
+            match event {
+                InstanceEvent::Open(targets) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    if let Some(hwnd) = self.hwnd {
+                        instance::focus_window(hwnd);
+                    }
+                    if targets.is_empty() {
+                        self.log_line(
+                            "YukiSurf dibuka lagi; menampilkan jendela yang sudah berjalan."
+                                .to_string(),
+                        );
+                    }
+                    for target in targets {
+                        self.log_line(format!(
+                            "Link dari aplikasi lain dibuka di tab baru: {target}"
+                        ));
+                        self.new_tab(Some(target));
+                    }
+                }
+                InstanceEvent::ListenerError(message) => self.log_line(message),
+            }
         }
     }
 
@@ -5122,6 +5193,8 @@ impl YukiSurfApp {
                                 ui.label(egui::RichText::new("Umum").strong());
                                 ui.add_space(4.0);
                                 self.search_engine_controls(ui);
+                                ui.add_space(8.0);
+                                self.default_browser_controls(ui);
                             });
                             ui.add_space(SETTINGS_GAP);
                             let second_height =
@@ -5176,6 +5249,8 @@ impl YukiSurfApp {
                 ui.add_space(4.0);
                 self.search_engine_controls(ui);
                 ui.add_space(8.0);
+                self.default_browser_controls(ui);
+                ui.add_space(8.0);
                 self.session_controls(ui);
             })
             .response
@@ -5208,6 +5283,60 @@ impl YukiSurfApp {
             self.save_config();
             self.log_line("Pengaturan disimpan.".to_string());
         }
+    }
+
+    /// Browser default (milestone 6): status jujur dari
+    /// UserChoice Windows + tombol mendaftarkan dan membuka
+    /// Pengaturan Aplikasi default. Windows 11 mewajibkan
+    /// pilihan akhir oleh pengguna, jadi tombol tidak
+    /// menjanjikan langsung jadi default.
+    fn default_browser_controls(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new("Browser default")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+        ui.add(
+            egui::Label::new(egui::RichText::new(self.default_browser_status.label()).small())
+                .wrap(),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Jadikan browser default").clicked() {
+                match default_browser::register() {
+                    Ok(message) => self.log_line(message),
+                    Err(e) => self.log_line(e),
+                }
+                match default_browser::open_default_apps_settings() {
+                    Ok(()) => self.log_line(
+                        "Pengaturan Aplikasi default Windows dibuka; pilih YukiSurf di sana                          untuk menyelesaikan (aturan Windows 11)."
+                            .to_string(),
+                    ),
+                    Err(e) => self.log_line(format!(
+                        "Gagal membuka Pengaturan Aplikasi default: {e}. Buka manual:                          Pengaturan Windows > Aplikasi > Aplikasi default > YukiSurf."
+                    )),
+                }
+                self.default_browser_status = default_browser::status();
+            }
+            if ui.button("Periksa lagi").clicked() {
+                self.default_browser_status = default_browser::status();
+                self.log_line(format!(
+                    "Status browser default diperiksa: {}",
+                    self.default_browser_status.label()
+                ));
+            }
+        });
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "Klik link di aplikasi lain dan berkas .html akan membuka tab baru di jendela YukiSurf yang berjalan.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            )
+            .wrap(),
+        );
     }
 
     fn session_controls(&mut self, ui: &mut egui::Ui) {
@@ -7953,6 +8082,7 @@ impl eframe::App for YukiSurfApp {
             self.hwnd = window_hwnd(frame);
         }
         self.drain_events(&ctx);
+        self.drain_instance_events(&ctx);
         self.drain_update_events();
         self.drain_filter_events();
         self.drain_media_key_events(&ctx);

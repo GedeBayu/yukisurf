@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 /// (lihat docs/RELEASING.md). Hanya tampil di bagian Pembaruan pada
 /// Pengaturan — pengecualian aturan tanpa-nomor-versi Yukino Glass,
 /// sama seperti FerraTune.
-pub const CURRENT_VERSION: &str = "0.1.0-milestone.5.1.1";
+pub const CURRENT_VERSION: &str = "0.1.0-milestone.5.1.2";
 
 const RELEASES_API: &str = "https://api.github.com/repos/GedeBayu/yukisurf/releases?per_page=10";
 const RELEASES_ATOM: &str = "https://github.com/GedeBayu/yukisurf/releases.atom";
@@ -536,6 +536,11 @@ mod tests {
         // Rata kiri judul daftar 5.1.1 harus ditawarkan ke 5.1.
         assert_eq!(
             compare_versions("0.1.0-milestone.5.1.1", "0.1.0-milestone.5.1"),
+            Ordering::Greater
+        );
+        // Strip tab banyak tab 5.1.2 harus ditawarkan ke 5.1.1.
+        assert_eq!(
+            compare_versions("0.1.0-milestone.5.1.2", "0.1.0-milestone.5.1.1"),
             Ordering::Greater
         );
         assert_eq!(

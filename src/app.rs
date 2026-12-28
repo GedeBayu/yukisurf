@@ -98,12 +98,103 @@ fn daily_panel_layout(available: egui::Vec2) -> (f32, f32, f32) {
     (width, height, left)
 }
 
+/// Celah antar tab di strip (item_spacing tema).
+const TAB_GAP: f32 = 6.0;
+/// Lebar tab maksimum/minimum seragam (5.1.2). Lantai
+/// diturunkan 110 -> 92 supaya lebih banyak tab muat
+/// sebelum strip harus scroll; judul tetap terbaca
+/// sebagian dan judul penuh ada di tooltip hover.
+const TAB_WIDTH_MAX: f32 = 220.0;
+const TAB_WIDTH_MIN: f32 = 92.0;
+
 /// Lebar tab seragam (5.1.1): semua tab sama persis apa pun
 /// judul/favicon/label Privat/indikatornya. Area tab dibagi
-/// rata, dibatasi 110..=220; di bawah 110 strip scroll
-/// horizontal, tidak ada tab lebih lebar dari yang lain.
+/// rata setelah celah antar tab, dibatasi 92..=220; di
+/// bawah 92 strip scroll horizontal, tidak ada tab lebih
+/// lebar dari yang lain.
 fn uniform_tab_width(tab_area: f32, count: usize) -> f32 {
-    (tab_area / count.max(1) as f32).clamp(110.0, 220.0)
+    let count = count.max(1) as f32;
+    let gaps = TAB_GAP * (count - 1.0).max(0.0);
+    ((tab_area - gaps) / count).clamp(TAB_WIDTH_MIN, TAB_WIDTH_MAX)
+}
+
+/// Lebar isi strip untuk `count` tab selebar `tab_width`.
+fn tab_strip_content_width(tab_width: f32, count: usize) -> f32 {
+    let count = count.max(1) as f32;
+    tab_width * count + TAB_GAP * (count - 1.0).max(0.0)
+}
+
+/// Rencana strip tab (5.1.2): dari lebar tersedia dan ruang
+/// kanan terukur (mini player + tombol label), hitung area
+/// tab, lebar tab seragam, dan apakah strip overflow.
+/// Tombol + (24) selalu dianggarkan di luar area scroll dan
+/// tombol daftar tab (24) juga bila overflow, jadi keduanya
+/// tidak pernah terpotong keluar jendela; yang menyusut
+/// hanya area scroll tab. Mengembalikan
+/// (area_tab, lebar_tab, overflow).
+fn tab_strip_plan(available: f32, reserved_right: f32, count: usize) -> (f32, f32, bool) {
+    // Snowflake kiri 18 + celah, tombol + 24 + celah.
+    let fixed = 18.0 + TAB_GAP + 24.0 + TAB_GAP;
+    let area = (available - reserved_right - fixed).max(64.0);
+    let width = uniform_tab_width(area, count);
+    if tab_strip_content_width(width, count) <= area + 0.5 {
+        return (area, width, false);
+    }
+    // Overflow: anggarkan tombol daftar tab 24 + celah dari
+    // area tab, bukan dari tombol kanan.
+    let area = (area - 24.0 - TAB_GAP).max(64.0);
+    (area, uniform_tab_width(area, count), true)
+}
+
+/// Offset scroll strip terkecil yang membuat tab aktif
+/// terlihat penuh (5.1.2): tidak bergerak bila sudah
+/// terlihat, selain itu geser secukupnya, dibatasi
+/// 0..=isi-area.
+fn tab_scroll_offset(active: usize, tab_width: f32, area: f32, current: f32, count: usize) -> f32 {
+    let left = active as f32 * (tab_width + TAB_GAP);
+    let right = left + tab_width;
+    let max_offset = (tab_strip_content_width(tab_width, count) - area).max(0.0);
+    let target = if left < current {
+        left
+    } else if right > current + area {
+        right - area
+    } else {
+        current
+    };
+    target.clamp(0.0, max_offset)
+}
+
+/// Label selebar tetap yang BENAR-BENAR rata kiri (5.1.2).
+/// `ui.add_sized` memakai layout centered_and_justified,
+/// jadi label pendek tetap rata tengah walau
+/// `.halign(Align::Min)` — halign hanya mengatur galley di
+/// dalam rect selebar teksnya sendiri (screenshot pemilik:
+/// "Tab baru" menggantung tengah, judul Riwayat pendek
+/// juga). Alokasikan kotak selebar tetap dengan layout
+/// kiri-ke-kanan supaya teks mulai dari tepi kiri kotak.
+fn left_label(ui: &mut egui::Ui, size: [f32; 2], label: egui::Label) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        egui::vec2(size[0], size[1]),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_max_width(size[0]);
+            ui.add(label)
+        },
+    )
+    .inner
+}
+
+/// Lebar teks label toolbar untuk menganggarkan ruang kanan
+/// strip tab dari ukuran nyata, bukan tebakan tetap yang
+/// membuang ruang judul tab (5.1.2).
+fn toolbar_label_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_string(), font, egui::Color32::WHITE)
+            .size()
+            .x
+    }) + 16.0 // padding tombol 8+8
 }
 
 /// Lebar judul di dalam tab: sisa persis setelah margin
@@ -114,7 +205,7 @@ fn uniform_tab_width(tab_area: f32, count: usize) -> f32 {
 /// melebar mengikuti judul panjang (screenshot pemilik).
 fn tab_title_width(tab_width: f32, extras: f32, elements: usize) -> f32 {
     let gaps = 6.0 * elements.saturating_sub(1) as f32;
-    (tab_width - 14.0 - 15.0 - 16.0 - extras - gaps).max(24.0)
+    (tab_width - 14.0 - 15.0 - 16.0 - extras - gaps).max(12.0)
 }
 
 /// Bagi lebar isi jadi dua kolom (celah SETTINGS_GAP) bila tiap
@@ -405,6 +496,12 @@ pub struct YukiSurfApp {
     private_zoom_by_host: std::collections::HashMap<String, u32>,
     /// Context egui terakhir, untuk event find dari shortcut.
     ctx: egui::Context,
+    // Strip tab banyak tab (5.1.2): offset scroll terakhir,
+    // permintaan geser tab aktif masuk tampilan, dan state
+    // overflow untuk tombol daftar tab.
+    tab_scroll_offset: f32,
+    tab_scroll_to_active: bool,
+    tab_strip_overflow: bool,
 }
 
 /// Permintaan izin situs yang menunggu jawaban pengguna.
@@ -537,6 +634,9 @@ impl YukiSurfApp {
             find_error: None,
             focus_find: false,
             private_zoom_by_host: std::collections::HashMap::new(),
+            tab_scroll_offset: 0.0,
+            tab_scroll_to_active: true,
+            tab_strip_overflow: false,
             ctx: cc.egui_ctx.clone(),
         };
         for note in notes
@@ -1458,6 +1558,10 @@ impl YukiSurfApp {
             self.close_find();
         }
         self.active = index;
+        // Tab aktif wajib terlihat di strip (Ctrl+Tab,
+        // Ctrl+1..9, tab baru, klik daftar tab): strip
+        // menggeser secukupnya frame berikutnya (5.1.2).
+        self.tab_scroll_to_active = true;
         if self.tabs[index].frozen {
             self.resume_tab(index, "diklik/dipilih");
         }
@@ -2635,27 +2739,104 @@ impl YukiSurfApp {
                     .any(|t| Some(t.id) == self.media_tab_id && t.media.is_some());
             // Jendela sempit: label kanan dipadatkan supaya
             // tab + mini player + tombol tidak tumpuk/potong.
-            let compact_toolbar = ui.available_width() < 1150.0;
-            let reserved = match (mini_visible, compact_toolbar) {
-                (true, true) => 700.0,
-                (true, false) => 1010.0,
-                (false, true) => 470.0,
-                (false, false) => 640.0,
+            // Sangat sempit (<900) judul mini player disembunyikan
+            // (kontrol tetap) supaya strip tab masih dapat ruang.
+            let available = ui.available_width() + 18.0 + TAB_GAP;
+            let compact_toolbar = available < 1150.0;
+            let mini_title_width = if !mini_visible || available < 900.0 {
+                0.0
+            } else if compact_toolbar {
+                86.0
+            } else {
+                196.0
             };
-            let tab_area = (ui.available_width() - reserved).max(160.0);
-            let tab_width = uniform_tab_width(tab_area, self.tabs.len());
+            let mini_width = if mini_visible {
+                14.0 + TAB_GAP
+                    + if mini_title_width > 0.0 {
+                        mini_title_width + TAB_GAP
+                    } else {
+                        0.0
+                    }
+                    + 24.0 + TAB_GAP + 24.0 + TAB_GAP + 24.0
+            } else {
+                0.0
+            };
+            // Ruang kanan diukur dari label nyata (5.1.2):
+            // tebakan tetap lama membuang ±100px ruang judul
+            // tab. Label harus sama dengan tombol di bawah.
+            let active_downloads = self
+                .downloads
+                .iter()
+                .filter(|d| d.status == DownloadStatus::Running)
+                .count();
+            let downloads_label = if active_downloads > 0 {
+                format!("Unduhan ({active_downloads})")
+            } else {
+                "Unduhan".to_string()
+            };
+            let right_labels: [&str; 7] = [
+                if compact_toolbar { "Atur" } else { "Pengaturan" },
+                "Log",
+                if self.toolbar.locked() {
+                    if compact_toolbar { "Terkunci" } else { "Toolbar terkunci" }
+                } else if compact_toolbar {
+                    "Auto"
+                } else {
+                    "Auto-sembunyi"
+                },
+                &downloads_label,
+                "Riwayat",
+                "Bookmark",
+                if compact_toolbar { "Privat" } else { "Tab privat" },
+            ];
+            let right_elements = right_labels.len() + usize::from(mini_visible);
+            let reserved = right_labels
+                .iter()
+                .map(|label| toolbar_label_width(ui, label))
+                .sum::<f32>()
+                + mini_width
+                + TAB_GAP * (right_elements - 1) as f32
+                + TAB_GAP;
+            let (tab_area, tab_width, overflow) =
+                tab_strip_plan(available, reserved, self.tabs.len());
+            if overflow && !self.tab_strip_overflow {
+                // Baru overflow (tab bertambah/jendela menyempit):
+                // pastikan tab aktif tidak tertinggal di luar.
+                self.tab_scroll_to_active = true;
+            }
+            self.tab_strip_overflow = overflow;
             let mut activate: Option<usize> = None;
             let mut close: Option<usize> = None;
             let mut pin_toggle: Option<usize> = None;
             let mut media_jump: Option<usize> = None;
             let mut media_action: Option<MediaAction> = None;
-            egui::ScrollArea::horizontal()
+            // Roda mouse di atas strip menggeser horizontal
+            // (ScrollArea satu arah mengonversi delta vertikal).
+            let mut scroll_area = egui::ScrollArea::horizontal()
                 .id_salt("tab-strip")
-                .max_width(tab_area)
-                .show(ui, |ui| {
+                .max_width(tab_area);
+            let mut scroll_target = None;
+            if self.tab_scroll_to_active {
+                let target = tab_scroll_offset(
+                    self.active,
+                    tab_width,
+                    tab_area,
+                    self.tab_scroll_offset,
+                    self.tabs.len(),
+                );
+                scroll_area = scroll_area.horizontal_scroll_offset(target);
+                scroll_target = Some(target);
+            }
+            let scroll_output = scroll_area.show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for (index, tab) in self.tabs.iter().enumerate() {
                             let is_active = index == self.active;
+                            // Tab sempit (lantai 92): label "Privat"
+                            // dan pin disembunyikan (gembok/tooltip
+                            // tetap) supaya isi tidak meluber dari
+                            // lebar seragam (5.1.2).
+                            let show_private_label = tab.private && tab_width >= 150.0;
+                            let show_pin = tab.pinned_no_freeze && tab_width >= 130.0;
                             // Tab privat: isian indigo lebih gelap
                             // + gembok + label Privat, tetap
                             // Yukino Glass.
@@ -2730,7 +2911,7 @@ impl YukiSurfApp {
                                         );
                                         draw_play(ui.painter(), rect, theme::ACCENT);
                                     }
-                                    if tab.pinned_no_freeze {
+                                    if show_pin {
                                         let (rect, _) = ui.allocate_exact_size(
                                             egui::vec2(10.0, 14.0),
                                             egui::Sense::hover(),
@@ -2743,7 +2924,9 @@ impl YukiSurfApp {
                                             egui::Sense::hover(),
                                         );
                                         draw_lock(ui.painter(), rect, theme::ACCENT);
-                                        ui.add_sized(
+                                        if show_private_label {
+                                        left_label(
+                                            ui,
                                             [34.0, 15.0],
                                             egui::Label::new(
                                                 egui::RichText::new("Privat")
@@ -2753,6 +2936,7 @@ impl YukiSurfApp {
                                             )
                                             .halign(egui::Align::Min),
                                         );
+                                        }
                                     }
                                     let title = if tab.title.is_empty() {
                                         "Tab baru".to_string()
@@ -2772,17 +2956,22 @@ impl YukiSurfApp {
                                         extras += 12.0;
                                         elements += 1;
                                     }
-                                    if tab.pinned_no_freeze {
+                                    if show_pin {
                                         extras += 10.0;
                                         elements += 1;
                                     }
                                     if tab.private {
-                                        extras += 13.0 + 34.0;
-                                        elements += 2;
+                                        extras += 13.0;
+                                        elements += 1;
+                                        if show_private_label {
+                                            extras += 34.0;
+                                            elements += 1;
+                                        }
                                     }
-                                    let label = ui.add_sized(
+                                    let label = left_label(
+                                        ui,
                                         [tab_title_width(tab_width, extras, elements), 18.0],
-                                        egui::Label::new(egui::RichText::new(title).color(
+                                        egui::Label::new(egui::RichText::new(&title).color(
                                             if is_active {
                                                 theme::TEXT
                                             } else {
@@ -2813,7 +3002,9 @@ impl YukiSurfApp {
                                     } else {
                                         "Klik kanan: tanda jangan bekukan.".to_string()
                                     };
-                                    label.clone().on_hover_text(status);
+                                    label
+                                        .clone()
+                                        .on_hover_text(format!("{title}\n{status}"));
                                     label.context_menu(|ui| {
                                         let mut value = pinned;
                                         if ui
@@ -2832,8 +3023,89 @@ impl YukiSurfApp {
                         }
                     });
                 });
+            self.tab_scroll_offset = scroll_target
+                .unwrap_or_else(|| scroll_output.state.clamped_offset().x);
+            self.tab_scroll_to_active = false;
+            // Tombol + di luar area scroll: selalu terlihat
+            // walau strip overflow (5.1.2).
             if icon_button(ui, 24.0, true, "Tab baru (Ctrl+T)", draw_plus) {
                 self.new_tab(None);
+            }
+            if overflow {
+                // Daftar semua tab: tab tersembunyi di luar
+                // strip tetap terjangkau (klik pindah, × tutup;
+                // menu tetap terbuka saat menutup tab).
+                let list_button = icon_button_response(
+                    ui,
+                    24.0,
+                    true,
+                    "Daftar semua tab",
+                    draw_chevron_down,
+                );
+                egui::Popup::menu(&list_button)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.set_width(340.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("tab-list")
+                            .max_height(420.0)
+                            .show(ui, |ui| {
+                                for (index, tab) in self.tabs.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(14.0, 14.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        if tab.private {
+                                            draw_lock(ui.painter(), rect, theme::ACCENT);
+                                        } else if tab.frozen {
+                                            theme::snowflake(
+                                                ui.painter(),
+                                                rect.center(),
+                                                6.0,
+                                                theme::ACCENT,
+                                            );
+                                        } else if tab.playing_audio {
+                                            draw_play(ui.painter(), rect, theme::ACCENT);
+                                        }
+                                        let title = if tab.title.is_empty() {
+                                            "Tab baru".to_string()
+                                        } else {
+                                            tab.title.clone()
+                                        };
+                                        let label = left_label(
+                                            ui,
+                                            [262.0, 20.0],
+                                            egui::Label::new(
+                                                egui::RichText::new(&title).color(
+                                                    if index == self.active {
+                                                        theme::ACCENT
+                                                    } else {
+                                                        theme::TEXT
+                                                    },
+                                                ),
+                                            )
+                                            .truncate()
+                                            .sense(egui::Sense::click()),
+                                        );
+                                        if label.clicked() {
+                                            activate = Some(index);
+                                            ui.close();
+                                        }
+                                        label.on_hover_text(&title);
+                                        if icon_button(
+                                            ui,
+                                            16.0,
+                                            true,
+                                            "Tutup tab",
+                                            draw_x,
+                                        ) {
+                                            close = Some(index);
+                                        }
+                                    });
+                                }
+                            });
+                    });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
@@ -2886,18 +3158,8 @@ impl YukiSurfApp {
                 );
                 // Fitur harian (milestone 5): panel bookmark,
                 // riwayat, unduhan, dan tab privat baru.
-                let active_downloads = self
-                    .downloads
-                    .iter()
-                    .filter(|d| d.status == DownloadStatus::Running)
-                    .count();
-                let downloads_label = if active_downloads > 0 {
-                    format!("Unduhan ({active_downloads})")
-                } else {
-                    "Unduhan".to_string()
-                };
                 if ui
-                    .selectable_label(self.panel == Panel::Downloads, downloads_label)
+                    .selectable_label(self.panel == Panel::Downloads, &downloads_label)
                     .on_hover_text("Panel unduhan (Ctrl+J)")
                     .clicked()
                 {
@@ -2957,7 +3219,7 @@ impl YukiSurfApp {
                                     format!("{} — {}", media.title, media.artist)
                                 };
                                 ui.allocate_ui_with_layout(
-                                    egui::vec2(if compact_toolbar { 230.0 } else { 356.0 }, 28.0),
+                                    egui::vec2(mini_width, 28.0),
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
                                         let (rect, _) = ui.allocate_exact_size(
@@ -2970,23 +3232,25 @@ impl YukiSurfApp {
                                             6.0,
                                             theme::ACCENT,
                                         );
-                                        let label = ui.add_sized(
-                                            [if compact_toolbar { 86.0 } else { 196.0 }, 22.0],
-                                            egui::Label::new(
-                                                egui::RichText::new(title)
-                                                    .small()
-                                                    .color(theme::TEXT),
-                                            )
-                                            .truncate()
-                                            .halign(egui::Align::Min)
-                                            .sense(egui::Sense::click()),
-                                        );
-                                        if label.clicked() {
-                                            media_jump = Some(index);
+                                        if mini_title_width > 0.0 {
+                                            let label = left_label(
+                                                ui,
+                                                [mini_title_width, 22.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(&title)
+                                                        .small()
+                                                        .color(theme::TEXT),
+                                                )
+                                                .truncate()
+                                                .sense(egui::Sense::click()),
+                                            );
+                                            if label.clicked() {
+                                                media_jump = Some(index);
+                                            }
+                                            label.on_hover_text(format!(
+                                                "{title}\nTab musik — klik untuk melompat ke tabnya"
+                                            ));
                                         }
-                                        label.on_hover_text(
-                                            "Tab musik — klik untuk melompat ke tabnya",
-                                        );
                                         if icon_button(
                                             ui,
                                             24.0,
@@ -4159,7 +4423,8 @@ impl YukiSurfApp {
                     }
                     for (index, trigger) in self.config.freeze_triggers.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            ui.add_sized(
+                            left_label(
+                                ui,
                                 [(ui.available_width() - 76.0).max(120.0), 22.0],
                                 egui::Label::new(
                                     egui::RichText::new(trigger).monospace().small(),
@@ -4908,7 +5173,8 @@ impl YukiSurfApp {
                                 );
                                 draw_star(ui.painter(), rect, theme::ACCENT, true);
                                 let title_width = (ui.available_width() - 118.0).max(80.0);
-                                let label = ui.add_sized(
+                                let label = left_label(
+                                    ui,
                                     [title_width, 20.0],
                                     egui::Label::new(
                                         egui::RichText::new(&bookmark.title).color(theme::TEXT),
@@ -5055,7 +5321,8 @@ impl YukiSurfApp {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 let title_width = (ui.available_width() - 72.0).max(80.0);
-                                let label = ui.add_sized(
+                                let label = left_label(
+                                    ui,
                                     [title_width, 20.0],
                                     egui::Label::new(
                                         egui::RichText::new(&entry.title).color(theme::TEXT),
@@ -6936,6 +7203,17 @@ fn icon_button(
     tooltip: &str,
     draw: fn(&egui::Painter, egui::Rect, egui::Color32),
 ) -> bool {
+    let response = icon_button_response(ui, size, enabled, tooltip, draw);
+    enabled && response.clicked()
+}
+
+fn icon_button_response(
+    ui: &mut egui::Ui,
+    size: f32,
+    enabled: bool,
+    tooltip: &str,
+    draw: fn(&egui::Painter, egui::Rect, egui::Color32),
+) -> egui::Response {
     let sense = if enabled {
         egui::Sense::click()
     } else {
@@ -6957,9 +7235,25 @@ fn icon_button(
         );
     }
     draw(ui.painter(), rect.shrink(size * 0.28), color);
-    let clicked = enabled && response.clicked();
-    response.on_hover_text(tooltip);
-    clicked
+    response.on_hover_text(tooltip)
+}
+
+fn draw_chevron_down(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let stroke = egui::Stroke::new(2.0, color);
+    painter.line_segment(
+        [
+            egui::pos2(rect.left(), rect.top()),
+            egui::pos2(rect.center().x, rect.bottom()),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.center().x, rect.bottom()),
+            egui::pos2(rect.right(), rect.top()),
+        ],
+        stroke,
+    );
 }
 
 fn draw_chevron_left(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
@@ -7411,8 +7705,9 @@ fn select_all_address(ctx: &egui::Context, id: egui::Id, text: &str) {
 mod tests {
     use super::{
         daily_panel_layout, filter_table_columns, settings_body_height, settings_layout,
-        split_columns, tab_title_width, uniform_tab_width, SettingsCategory, SETTINGS_GAP,
-        SETTINGS_PAGE_PADDING, SETTINGS_SIDEBAR_WIDTH,
+        split_columns, tab_scroll_offset, tab_strip_content_width, tab_strip_plan, tab_title_width,
+        uniform_tab_width, SettingsCategory, SETTINGS_GAP, SETTINGS_PAGE_PADDING,
+        SETTINGS_SIDEBAR_WIDTH, TAB_GAP, TAB_WIDTH_MAX, TAB_WIDTH_MIN,
     };
 
     #[test]
@@ -7517,11 +7812,13 @@ mod tests {
     fn tab_width_uniform_for_all_tabs() {
         // 2 tab area lebar (screenshot pemilik): keduanya
         // 220 persis, judul panjang tidak melebarkan tab.
-        assert_eq!(uniform_tab_width(880.0, 2), 220.0);
-        // 8 tab: menyusut seragam membagi area rata.
-        assert_eq!(uniform_tab_width(1280.0, 8), 160.0);
-        // Jendela sempit/banyak tab: lantai 110, strip scroll.
-        assert_eq!(uniform_tab_width(480.0, 8), 110.0);
+        assert_eq!(uniform_tab_width(880.0, 2), TAB_WIDTH_MAX);
+        // 8 tab: menyusut seragam membagi area rata setelah
+        // celah antar tab.
+        assert!((uniform_tab_width(1280.0, 8) - 154.75).abs() < 0.5);
+        // Jendela sempit/banyak tab: lantai 92 (5.1.2,
+        // turun dari 110), strip scroll.
+        assert_eq!(uniform_tab_width(480.0, 8), TAB_WIDTH_MIN);
         assert_eq!(uniform_tab_width(160.0, 1), 160.0);
         // Judul = sisa persis: tab 220 biasa (favicon+judul+
         // tutup, 2 celah) dan tab privat (gembok+label,
@@ -7531,9 +7828,62 @@ mod tests {
         let private = tab_title_width(220.0, 47.0, 5);
         assert!((14.0 + 15.0 + 47.0 + private + 16.0 + 24.0 - 220.0).abs() < 0.5);
         assert!(private < plain, "indikator mengurangi judul, bukan tab");
-        // Tab minimum 110 dengan semua indikator: judul
-        // tetap positif terbaca sebagian.
-        assert!(tab_title_width(110.0, 71.0, 7) >= 24.0);
+        // Tab lantai 92: judul biasa 35, audio 17, privat
+        // (gembok saja, label disembunyikan) 16 — semua
+        // positif dan total isi tidak meluber dari 92.
+        assert!((tab_title_width(92.0, 0.0, 3) - 35.0).abs() < 0.5);
+        assert!((tab_title_width(92.0, 12.0, 4) - 17.0).abs() < 0.5);
+        assert!((tab_title_width(92.0, 13.0, 4) - 16.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn tab_strip_plan_many_tabs_overflow_and_plus_visible() {
+        // Kasus screenshot pemilik: 5 tab, jendela 1920,
+        // mini player + tombol kanan terukur ±920. Tab
+        // seragam ±184, tidak overflow, isi = area persis.
+        let (area, width, overflow) = tab_strip_plan(1920.0, 920.0, 5);
+        assert!(!overflow);
+        assert!((width - 184.4).abs() < 0.5, "lebar tab {width}");
+        assert!((tab_strip_content_width(width, 5) - area).abs() < 0.5);
+        // 12 tab: lantai 92, overflow, area dikurangi tombol
+        // daftar; tombol + dan daftar tetap di dalam jendela:
+        // snowflake+celah 24 + area + celah+plus 30 +
+        // celah+daftar 30 + kanan 920 = 1920 persis.
+        let (area, width, overflow) = tab_strip_plan(1920.0, 920.0, 12);
+        assert!(overflow && width == TAB_WIDTH_MIN);
+        assert!((24.0 + area + 30.0 + 30.0 + 920.0 - 1920.0).abs() < 0.5);
+        assert!(tab_strip_content_width(width, 12) > area);
+        // 20 tab sama: lantai, overflow, + tetap terlihat.
+        let (area20, width20, overflow20) = tab_strip_plan(1920.0, 920.0, 20);
+        assert!(overflow20 && width20 == TAB_WIDTH_MIN && area20 == area);
+        // Jendela 800 + mini player kompak (judul mini
+        // disembunyikan, kanan terukur ±538): overflow tapi
+        // +/daftar/kanan muat persis, tidak terpotong kanan.
+        let (area, width, overflow) = tab_strip_plan(800.0, 538.0, 5);
+        assert!(overflow && width == TAB_WIDTH_MIN);
+        assert!((24.0 + area + 30.0 + 30.0 + 538.0 - 800.0).abs() < 0.5);
+        // Sedikit tab jendela sempit tanpa mini: tidak
+        // overflow, tab maks 220.
+        let (_, width, overflow) = tab_strip_plan(800.0, 420.0, 1);
+        assert!(!overflow && width == TAB_WIDTH_MAX);
+    }
+
+    #[test]
+    fn tab_scroll_offset_keeps_active_visible() {
+        // 12 tab lantai 92 di area 916: tab terakhir (11)
+        // dari offset 0 digeser sampai tepi kanannya masuk.
+        let offset = tab_scroll_offset(11, 92.0, 916.0, 0.0, 12);
+        let left = 11.0 * (92.0 + TAB_GAP);
+        assert!(left >= offset && left + 92.0 <= offset + 916.0);
+        assert!((offset - 254.0).abs() < 0.5);
+        // Sudah terlihat: tidak bergerak (roda mouse
+        // pengguna tidak dilawan).
+        assert_eq!(tab_scroll_offset(11, 92.0, 916.0, offset, 12), offset);
+        assert_eq!(tab_scroll_offset(5, 92.0, 916.0, 0.0, 12), 0.0);
+        // Kembali ke tab pertama dari offset jauh: geser ke 0.
+        assert_eq!(tab_scroll_offset(0, 92.0, 916.0, offset, 12), 0.0);
+        // Tidak overflow: offset selalu 0.
+        assert_eq!(tab_scroll_offset(4, 184.4, 946.0, 100.0, 5), 0.0);
     }
 
     #[test]

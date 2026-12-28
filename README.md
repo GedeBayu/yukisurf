@@ -125,8 +125,23 @@ kanan strip diukur dari label nyata, tab menyusut seragam
 sampai lantai 92 lalu strip scroll horizontal dengan roda
 mouse, tab aktif digeser masuk tampilan, tombol + selalu
 terlihat, dan menu daftar semua tab saat overflow.
-Perilaku fitur milestone 5 tidak berubah; tes
-isolasi privat dan fitur harian di laptop masih pending.
+Milestone 5.2 — **unduhan gaya IDM** (pilihan pemilik
+dari foto konfigurasi IDM-nya): dialog sebelum unduh
+(nama bisa diedit, ukuran, kategori terdeteksi, folder
+tujuan + pilih folder Windows, Unduh sekarang/Nanti/
+Batal; toggle di Pengaturan > Unduhan, bawaan menyala),
+folder per jenis berkas persis kategori IDM —
+Compressed/Documents/Music/Programs/Video di subfolder
+senama dalam Downloads, General langsung di Downloads —
+kategori/ekstensi/subfolder bisa diedit, ditambah, dan
+direset; notifikasi kartu pojok saat mulai (progres
+ringkas) dan selesai/gagal (Buka berkas/folder);
+"Nanti" masuk antrean panel Unduhan dalam keadaan
+dijeda dengan tombol Mulai. Nama bentrok unik (1), (2).
+Unduhan privat masuk folder kategorinya tetapi nama/
+alamat tidak masuk log/riwayat persisten.
+Tes isolasi privat, fitur harian, dan unduhan gaya IDM
+di laptop masih pending.
 Iklan first-party tetap kucing-kucingan tanpa
 jaminan 100%.
 CNAME uncloaking ditunda (ongkos latensi/privasi DNS).

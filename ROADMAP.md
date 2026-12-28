@@ -348,6 +348,45 @@ paragraf Tab privat justified bercelah.
 - [ ] Konfirmasi laptop pemilik: tiga panel + tab privat
       fullscreen dan jendela sempit vs screenshot lama
 
+### Milestone 5.2 — Unduhan gaya IDM (selesai dibangun)
+
+Pemilik memilih dialog IDM penuh (opsi A) dari foto
+konfigurasi IDM-nya: unduhan langsung terunduh tanpa
+pemberitahuan dan folder belum dipisah per jenis berkas.
+
+- [x] Dialog sebelum unduh dari DownloadStarting +
+      deferral WebView2: nama edit, ukuran jujur,
+      kategori dropdown, folder + SHBrowseForFolderW,
+      Unduh sekarang/Nanti/Batal, antre FIFO, timeout
+      5 menit sejak tampil lalu batal + log
+- [x] "Nanti" = operasi dimulai lalu Pause segera,
+      label jujur "antre (dijeda)", Mulai/Batal di panel;
+      Pause dicoba lagi tiap progres, peringatan log
+      sekali bila byte tetap masuk
+- [x] Folder kategori persis IDM pemilik: Compressed
+      (zip rar r0* r1* arj gz sit sitx sea ace bz2 7z),
+      Documents, Music, Programs, Video di subfolder
+      senama; General langsung Downloads; .tar.gz ->
+      Compressed; folder gagal dibuat = fallback
+      Downloads + log + notifikasi
+- [x] Pengaturan > Unduhan: toggle tanya (bawaan
+      menyala) + pisah folder (bawaan menyala), edit
+      nama/ekstensi/subfolder, tambah/hapus kustom,
+      reset bawaan IDM, validasi dobel/traversal,
+      persisten, config lama terbaca
+- [x] Notifikasi pojok bawah mulai (progres ringkas) +
+      selesai/gagal (Buka berkas/folder), hilang
+      otomatis, antre maks tampil 3, toolbar tersembunyi
+      tidak dipaksa tampil (panel bawah mengecilkan
+      bounds WebView2 sebentar, anti-airspace)
+- [x] Panel/riwayat menyimpan kategori + folder; nama
+      bentrok unik; privat: folder sama, nama/alamat
+      tidak masuk log/riwayat persisten
+- [ ] Konfirmasi laptop pemilik: unduh zip/pdf/mp3/exe/
+      mp4/lainnya cek folder, ganti kategori/folder di
+      dialog, Nanti lalu Mulai, Batal, toggle mati,
+      notifikasi selesai, unduhan privat
+
 ## Tertunda / belum dijadwalkan
 
 - Workspace/profil berganda, split view, reader mode, penerjemah

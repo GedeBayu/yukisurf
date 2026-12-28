@@ -1,5 +1,64 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.5.2 — Unduhan gaya IDM
+
+Pemilik menguji unduhan (zip 224,6 KB selesai, panel
+Buka berkas/folder jalan) lalu meminta pemberitahuan
+seperti IDM dan folder sesuai jenis berkas, persis foto
+konfigurasi IDM-nya; memilih opsi A dialog penuh.
+
+- Dialog sebelum unduh (Yukino Glass, rata kiri):
+  nama berkas bisa diedit + validasi, ukuran bila
+  diketahui (jujur bila tidak), kategori terdeteksi
+  otomatis dengan dropdown, folder tujuan + tombol
+  Pilih folder (dialog folder Windows), URL sumber
+  terpotong/tooltip, Unduh sekarang / Nanti / Batal.
+  Mekanisme: DownloadStarting ditahan deferral
+  WebView2, shell menjawab SetResultFilePath/
+  SetHandled/SetCancel lalu deferral Complete.
+  Batal = unduhan tidak jalan, tercatat log + panel.
+  Antre FIFO satu tampil; timeout 5 menit sejak tampil
+  lalu batal + log; tab lain tetap bisa dipakai.
+  Toggle "Tanya sebelum mengunduh" bawaan menyala.
+- "Nanti" = antrean panel Unduhan: WebView2 tidak bisa
+  menahan operasi sebelum mulai, jadi operasi dimulai
+  lalu Pause segera, label jujur "antre (dijeda)",
+  tombol Mulai (Resume) / Batal. Pause dicoba lagi
+  tiap progres; bila byte tetap masuk >1 MB,
+  peringatan log sekali.
+- Folder per jenis berkas persis IDM pemilik di dalam
+  Downloads: Compressed (zip rar r0* r1* arj gz sit
+  sitx sea ace bz2 7z), Documents (doc pdf ppt xls
+  docx pptx), Music (mp3 wav wma mpa ra aac aif m4a
+  tsa), Programs (exe msi), Video (avi mpg mpeg asf
+  wmv mov qt rm mp4 flv m4v webm ogv ogg mkv ts) di
+  subfolder senama; General langsung Downloads.
+  Case-insensitive, .tar.gz -> Compressed, query URL
+  tidak mengacaukan, tanpa ekstensi -> General.
+  Folder dibuat otomatis; gagal = fallback Downloads
+  + log + notifikasi, unduhan tetap jalan.
+- Pengaturan kategori baru Unduhan: toggle dialog +
+  pisah folder (bawaan menyala), daftar kategori
+  ekstensi/subfolder bisa diedit, tambah/hapus
+  kustom, reset bawaan IDM, validasi ekstensi dobel
+  antar kategori + subfolder traversal/absolut
+  ditolak tampil, persisten, config lama terbaca.
+- Notifikasi kartu pojok kanan bawah saat mulai
+  (nama + kategori/folder + progres ringkas) dan
+  selesai/gagal (Buka berkas, Buka folder, Tutup),
+  hilang otomatis, antre maks tampil 3. Panel bawah
+  mengecilkan bounds WebView2 sebentar agar tidak
+  tertutup halaman (airspace); toolbar tersembunyi
+  tidak dipaksa tampil.
+- Panel Unduhan menampilkan kategori + folder tujuan;
+  riwayat persisten menyimpan kategori. Nama bentrok
+  unik (1), (2), nama akhir tampil di dialog/panel/
+  notifikasi. Unduhan privat: folder kategori sama,
+  dialog/notifikasi sesi tampil, nama/alamat tidak
+  masuk log/riwayat persisten. Mode Beku: unduhan
+  berjalan dibiarkan selesai; dialog memaksa toolbar
+  tampil supaya bisa dijawab saat Beku Penuh.
+
 ## v0.1.0-milestone.5.1.2 — Strip tab banyak tab
 
 Screenshot pemilik: 5 tab, judul tab pertama terpotong

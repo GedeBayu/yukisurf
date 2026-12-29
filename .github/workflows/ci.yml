@@ -6,7 +6,8 @@ on:
     tags: ["v*"]
   pull_request:
 
-# Dibutuhkan langkah unggah installer ke rilis tag (gh release upload).
+# Dibutuhkan langkah unggah installer + YukiSurf.ps1 ke rilis tag
+# (gh release upload).
 permissions:
   contents: write
 
@@ -32,8 +33,9 @@ jobs:
           path: target/release/yukisurf.exe
       # Installer Inno Setup dikompilasi di setiap push sebagai
       # verifikasi skrip; pada push tag v* hasilnya diunggah ke
-      # rilis tag itu, melengkapi exe/zip + SHA-256 yang
-      # diunggah manual (total 6 aset). Inno Setup 6 sudah
+      # rilis tag itu bersama YukiSurf.ps1 + SHA-256 (langkah
+      # di bawah), melengkapi exe/zip + SHA-256 yang diunggah
+      # manual (total 8 aset). Inno Setup 6 sudah
       # terpasang di image windows-latest; bila tidak ada,
       # pasang lewat Chocolatey.
       - name: Compile installer (Inno Setup)
@@ -46,7 +48,7 @@ jobs:
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $version = $env:GITHUB_REF_NAME.TrimStart("v")
           } else {
-            $version = "0.1.0-milestone.6"
+            $version = "0.1.0-milestone.6.1"
           }
           $exe = Join-Path $env:GITHUB_WORKSPACE "target\release\yukisurf.exe"
           & $iscc "/DMyAppVersion=$version" "/DMyAppExe=$exe" installer\YukiSurf.iss
@@ -63,11 +65,54 @@ jobs:
           path: |
             dist/YukiSurf-Setup-*.exe
             dist/YukiSurf-Setup-*.exe.sha256
+      # YukiSurf.ps1 offline (exe tertanam base64) dibuat dari exe
+      # hasil build CI ini memakai template launcher
+      # tools/yukisurf_ps1_template.ps1 + generator
+      # tools/make_offline_ps1.py, lalu diuji sungguhan di Windows
+      # ini (-VerifyOnly + -SelfTest harus exit 0). Jangan edit
+      # .ps1 hasil generate manual; ubah template-nya. Sesudah
+      # pasang pertama pengguna hanya update dari dalam YukiSurf
+      # (updater dua klik); script lama tidak menurunkan versi.
+      - name: Generate and test YukiSurf.ps1
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          } else {
+            $version = "0.1.0-milestone.6.1"
+          }
+          $staging = Join-Path $env:RUNNER_TEMP "yukisurf-ps1"
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item target\release\yukisurf.exe (Join-Path $staging "YukiSurf.exe")
+          Compress-Archive -Path (Join-Path $staging "YukiSurf.exe") `
+            -DestinationPath (Join-Path $staging "YukiSurf.zip") -Force
+          python tools/make_offline_ps1.py $version `
+            (Join-Path $staging "YukiSurf.zip") `
+            (Join-Path $staging "YukiSurf.exe") `
+            dist/YukiSurf.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash dist\YukiSurf.ps1 -Algorithm SHA256).Hash.ToLower()
+          "$hash  YukiSurf.ps1" |
+            Set-Content -Encoding ascii "dist\YukiSurf.ps1.sha256"
+          pwsh -NoProfile -File dist/YukiSurf.ps1 -VerifyOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File dist/YukiSurf.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item dist\YukiSurf.ps1 | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YukiSurf-ps1
+          path: |
+            dist/YukiSurf.ps1
+            dist/YukiSurf.ps1.sha256
       # Rilis dibuat manual di browser sesaat setelah tag terbit,
-      # jadi tunggu rilisnya ada dulu sebelum mengunggah installer.
-      # --clobber: aset Setup lokal yang sudah diunggah manual akan
-      # diganti pasangan Setup+SHA-256 hasil CI yang konsisten.
-      - name: Upload installer to tag release
+      # jadi tunggu rilisnya ada dulu sebelum mengunggah installer
+      # dan YukiSurf.ps1.
+      # --clobber: aset Setup/YukiSurf.ps1 lokal yang sudah diunggah
+      # manual akan diganti pasangan hasil CI yang konsisten
+      # (total rilis 8 aset bersama exe/zip + SHA-256 manual).
+      - name: Upload installer and YukiSurf.ps1 to tag release
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
@@ -86,5 +131,7 @@ jobs:
           gh release upload $tag `
             "dist\YukiSurf-Setup-v$version.exe" `
             "dist\YukiSurf-Setup-v$version.exe.sha256" `
+            "dist\YukiSurf.ps1" `
+            "dist\YukiSurf.ps1.sha256" `
             --repo $env:GITHUB_REPOSITORY --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

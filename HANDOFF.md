@@ -669,12 +669,14 @@ Disetujui pemilik 2026-12-29 setelah 5.2.1 disetujui
   tombol ditekan, bukan tiap frame.
 - CI (`.github/workflows/ci.yml`): push main/tag/PR;
   installer dikompilasi tiap push (ISCC bawaan image,
-  cadangan Chocolatey), push tag `v*` mengunggah
-  Setup + SHA-256 ke rilis tag (tunggu rilis manual
-  maks 10 menit, `--clobber`, permissions
-  contents: write) — total 6 aset. Versi non-tag
-  bawaan skrip CI `0.1.0-milestone.6`; naikkan
-  bersama CURRENT_VERSION.
+  cadangan Chocolatey), `YukiSurf.ps1` dibuat dari exe
+  hasil build CI dan diuji `-VerifyOnly` + `-SelfTest`
+  di Windows CI, push tag `v*` mengunggah Setup +
+  SHA-256 dan `YukiSurf.ps1` + SHA-256 ke rilis tag
+  (tunggu rilis manual maks 10 menit, `--clobber`,
+  permissions contents: write) — total 8 aset. Versi
+  non-tag bawaan skrip CI `0.1.0-milestone.6.1`;
+  naikkan bersama CURRENT_VERSION.
 - Belum teruji di Windows asli: instal/uninstall
   Setup, AppMutex menutup instance, pipe antar-proses,
   fokus dari minimize, deep link ms-settings, status
@@ -689,9 +691,10 @@ clippy (termasuk target Windows) + tes, cross-compile
 `cargo xwin build --release --target x86_64-pc-windows-msvc` dari
 Linux, kemas zip + exe lepas, masing-masing `.sha256`, rilis
 prerelease per milestone di GitHub, CI Windows sebagai verifikasi
-dan pengompilasi/pengunggah installer Setup + SHA-256 pada tag.
-Sejak milestone 1.1 pengguna update dari dalam aplikasi (dua klik);
-unduh manual hanya untuk memasang 1.1 pertama kali.
+dan pengompilasi/pengunggah installer Setup + SHA-256 serta
+pembuat/penguji/pengunggah `YukiSurf.ps1` + SHA-256 pada tag
+(total 8 aset). Sejak milestone 1.1 pengguna update dari dalam
+aplikasi (dua klik); unduh manual hanya untuk memasang pertama kali.
 
 ## Pemblokir popup/popunder (milestone 6.1)
 
@@ -718,6 +721,66 @@ mematikan penjaga). Jangan longgarkan about:blank
 tanpa penjaga: itu jalur Shopee-nya. Batas: popup
 https afiliasi langsung hasil klik jebakan tanpa
 aturan $popup tidak terbedakan dari target=_blank sah.
+
+## YukiSurf.ps1 offline (launcher 1.1.1)
+
+Bahan agar agen lain bisa ikut mengerjakan: satu berkas PowerShell
+offline dengan `YukiSurf.exe` tertanam (zip base64) untuk pasang
+pertama/repair/laptop baru. **Sumber launcher adalah
+`tools/yukisurf_ps1_template.ps1`** (placeholder `__VERSION__`,
+`__EXE_SHA256__`, `__ZIP_SHA256__`, `__PAYLOAD_BASE64__`); generator
+`tools/make_offline_ps1.py`. Jangan edit `dist/YukiSurf.ps1` hasil
+generate atau payload manual — ubah template lalu regenerate persis:
+
+```sh
+python3 tools/make_offline_ps1.py <versi> <zip-berisi-tepat-YukiSurf.exe> <YukiSurf.exe> dist/YukiSurf.ps1
+```
+
+Riwayat: launcher 1.0.0 Shota (pasang sekali, lalu jalankan yang
+ada); 1.1.0 dari agen lain (payload byte-identik, terverifikasi
+Shota; instalasi atomik + cadangan `YukiSurf.exe.bak` + rollback,
+kunci mutex antar-proses, pengutipan argumen Windows benar, mode
+`-VerifyOnly`/`-Info`/`-SelfTest`/`-InstallOnly`/`-Upgrade`/
+`-Repair`/`-RestoreBackup`/`-CreateShortcut`/`-RemoveShortcut`/
+`-Uninstall` data dipertahankan kecuali `-RemoveData` + konfirmasi,
+`-Wait`/`-Quiet`/`-NoPause`/`-LogFile`/`-InstallDir`, kode keluar
+0/1/2 verifikasi/3 proses-kunci/4 downgrade ditolak/5 tidak
+didukung; agen lain melaporkan uji PowerShell 7.4.6 lulus);
+1.1.1 audit Shota menutup lubang downgrade: penanda
+`.yukisurf-ps1-version` tidak mengikuti update dua klik, jadi
+`-Upgrade` 1.1.0 bisa menimpa exe hasil updater yang lebih baru
+bila penanda sama/tidak dikenal — 1.1.1 menolak kedua kasus itu
+(exit 4), `-Upgrade` hanya bila penanda terbukti lebih lama.
+`-Repair`/`-ForceReinstall` tetap jalur ganti eksplisit dengan
+cadangan. Exe terpasang yang jelas rusak (kosong/bukan PE)
+diperbaiki otomatis dari payload; bila sebelumnya hasil updater
+lebih baru, pengguna update lagi dari dalam YukiSurf.
+
+Perilaku bawaan jangan diubah: pasang hanya bila exe hilang/rusak,
+selain itu jalankan exe terpasang apa adanya ke
+`%LOCALAPPDATA%\Programs\YukiSurf`. Sesudah pasang pertama
+pengguna **hanya update dari dalam YukiSurf** (updater dua klik);
+script lama tidak menurunkan versi. Verifikasi SHA-256 payload zip
+dan exe sebelum/sesudah tulis wajib. `-Uninstall` script hanya
+menghapus pemasangan script; pemasangan Setup/browser default
+di-uninstall lewat Pengaturan Windows agar registrasi bersih.
+
+CI: langkah "Generate and test YukiSurf.ps1" menyalin
+`target/release/yukisurf.exe` jadi staging `YukiSurf.exe`, membuat
+zip berisi tepat berkas itu, menjalankan generator (versi dari tag
+`v*` tanpa `v`, fallback non-tag `0.1.0-milestone.6.1`), menulis
+`YukiSurf.ps1.sha256` format `<hash>  YukiSurf.ps1`, lalu
+`pwsh -NoProfile -File dist/YukiSurf.ps1 -VerifyOnly` dan
+`-SelfTest` (gagal bila exit bukan 0), upload artifact, dan pada
+tag upload ps1 + sha `--clobber` bersama Setup (total 8 aset).
+Payload ps1 CI berasal dari exe build CI, jadi hash-nya bisa beda
+dari exe manual cross-compile; updater tetap mengonsumsi aset
+`YukiSurf.exe` manual.
+
+Status perangkat: screenshot pemilik 2026-12-30 menunjukkan 6.1
+terpasang dan sudah versi terbaru dengan log pembaruan bersih.
+Jalan PowerShell launcher 1.1.1 di perangkat pemilik masih pending
+(`-VerifyOnly`, `-SelfTest`, jalan biasa tanpa menimpa).
 
 ## Batas verifikasi
 

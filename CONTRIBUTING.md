@@ -19,6 +19,15 @@ bebas fork, ubah, dan kirim pull request tanpa izin khusus.
 - Filter list adblock tidak dibundel di repo (lisensi GPL/CC BY-SA);
   aplikasi mengunduhnya dari sumbernya. Jangan commit daftar filter,
   data pengguna, atau berkas log.
+- `YukiSurf.ps1` offline (exe tertanam) adalah bahan bersama agen:
+  sumber launcher 1.1.1 di `tools/yukisurf_ps1_template.ps1`,
+  generator `tools/make_offline_ps1.py`. Jangan edit `.ps1` hasil
+  generate atau payload base64-nya manual; ubah template, regenerate
+  (`python3 tools/make_offline_ps1.py <versi> <zip-berisi-tepat-YukiSurf.exe> <YukiSurf.exe> dist/YukiSurf.ps1`),
+  dan jaga perilaku bawaan: pasang sekali lalu jalankan exe terpasang,
+  update sesudahnya hanya dari dalam YukiSurf, script lama tidak
+  menurunkan versi hasil updater. CI membuat + menguji
+  `-VerifyOnly`/`-SelfTest` dan mengunggah ps1 pada tag (8 aset).
 
 ## Pemeriksaan wajib sebelum PR
 

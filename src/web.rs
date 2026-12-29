@@ -57,6 +57,10 @@ pub enum WebEvent {
     NavStarting {
         id: u64,
         url: String,
+        /// Navigasi dipicu klik/aksi pengguna di halaman
+        /// (IsUserInitiated WebView2); false = skrip/redirect.
+        /// Dipakai penjaga tab asal-popup 6.1.
+        user_initiated: bool,
     },
     NavCompleted {
         id: u64,
@@ -1488,7 +1492,18 @@ mod imp {
                                 &tx,
                                 &ctx,
                             );
-                            emit(&tx, &ctx, WebEvent::NavStarting { id, url });
+                            let mut initiated = windows::core::BOOL::default();
+                            let user_initiated =
+                                args.IsUserInitiated(&mut initiated).is_ok() && initiated.as_bool();
+                            emit(
+                                &tx,
+                                &ctx,
+                                WebEvent::NavStarting {
+                                    id,
+                                    url,
+                                    user_initiated,
+                                },
+                            );
                         }
                     }
                     Ok(())
@@ -1649,16 +1664,55 @@ mod imp {
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
                 );
             }
-            // --- Jendela baru menjadi tab baru ---
+            // --- Jendela baru: kebijakan popup 6.1 ---
+            // Popunder iklan membuka about:blank lalu mengarah
+            // ke situs afiliasi (mis. Shopee), atau popup tanpa
+            // klik. Yang diblokir tidak pernah jadi tab; yang
+            // lolos (klik pengguna, http/https, bukan aturan
+            // $popup) jadi tab baru mewarisi sifat privat.
             {
                 let (tx, ctx) = (tx.clone(), ctx.clone());
+                let adblock = adblock.clone();
                 let handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
+                        // Selalu ditangani shell: tidak pernah
+                        // jendela WebView2 bawaan yang lepas.
+                        let _ = args.SetHandled(true);
                         let mut uri = PWSTR::null();
                         if args.Uri(&mut uri).is_ok() {
                             let url = take_pwstr(uri);
-                            let _ = args.SetHandled(true);
-                            emit(&tx, &ctx, WebEvent::NewWindow { id, url });
+                            let mut initiated = windows::core::BOOL::default();
+                            let user_initiated =
+                                args.IsUserInitiated(&mut initiated).is_ok() && initiated.as_bool();
+                            let source_url = adblock.doc_url(id);
+                            match adblock.check_popup(&url, &source_url, user_initiated) {
+                                Some(reason) => {
+                                    // Dihitung perisai + log diblokir
+                                    // ter-dedupe (xN) di shell; tab
+                                    // privat hanya dihitung.
+                                    emit(
+                                        &tx,
+                                        &ctx,
+                                        WebEvent::Blocked {
+                                            id,
+                                            source_host: crate::adblock::host_of(&source_url),
+                                            url,
+                                            kind: format!("popup: {reason}"),
+                                        },
+                                    );
+                                }
+                                None => {
+                                    emit(&tx, &ctx, WebEvent::NewWindow { id, url });
+                                }
+                            }
+                        } else {
+                            emit(
+                                &tx,
+                                &ctx,
+                                WebEvent::Log(
+                                    "Popup tanpa alamat yang terbaca diblokir.".to_string(),
+                                ),
+                            );
                         }
                     }
                     Ok(())

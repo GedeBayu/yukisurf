@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::adblock::{
     blocked_log_key, build_picker_selector, filter_update_due, host_matches, host_of, now_unix,
-    strip_tracking_params, validate_custom_rule, AdblockShared, BlockedLog, FilterEvent, ListDef,
-    ListState, ListStatus, PrepareOptions, LISTS, SCRIPTLET_SOURCES,
+    popup_navigation_blocked, strip_tracking_params, validate_custom_rule, AdblockShared,
+    BlockedLog, FilterEvent, ListDef, ListState, ListStatus, PrepareOptions, LISTS,
+    SCRIPTLET_SOURCES,
 };
 use crate::address::{fallback_title, resolve_input, SearchEngine, NEW_TAB_URL};
 use crate::daily::{
@@ -379,6 +380,20 @@ struct Tab {
     last_active_at: Instant,
     media: Option<MediaInfo>,
     media_error_logged: bool,
+    /// Tab lahir dari popup yang lolos kebijakan 6.1:
+    /// penjaga navigasi domain ketiga berlaku 60 detik
+    /// pertama sampai pengguna mengklik di dalam tab ini.
+    popup_origin: Option<PopupOrigin>,
+}
+
+/// Asal-usul tab popup (6.1) untuk penjaga popunder.
+struct PopupOrigin {
+    opener_host: String,
+    initial_host: String,
+    created: Instant,
+    /// Pengguna sudah mengklik/navigasi sendiri di tab ini:
+    /// penjaga mati, tab jadi tab biasa.
+    interacted: bool,
 }
 
 impl Tab {
@@ -416,6 +431,7 @@ impl Tab {
             last_active_at: Instant::now(),
             media: None,
             media_error_logged: false,
+            popup_origin: None,
         }
     }
 
@@ -637,6 +653,7 @@ impl YukiSurfApp {
             config.strip_tracking_params,
             config.block_third_party_cookies,
         );
+        adblock.set_popup_block_enabled(config.block_ad_popups);
         adblock.set_site_permissions(
             config
                 .site_permissions
@@ -2090,6 +2107,10 @@ impl YukiSurfApp {
         }
         let private = self.tabs[index].private;
         let tab = &mut self.tabs[index];
+        // Navigasi yang diminta pengguna sendiri (address bar,
+        // bookmark, history) mematikan penjaga popup: Shopee
+        // yang dibuka sendiri tidak pernah diblokir.
+        tab.popup_origin = None;
         tab.url = url.to_string();
         tab.loading = true;
         let navigate_error = tab.view.as_ref().and_then(|view| view.navigate(url).err());
@@ -2462,7 +2483,61 @@ impl YukiSurfApp {
                     }
                     self.mark_session_dirty();
                 }
-                WebEvent::NavStarting { id, url } => {
+                WebEvent::NavStarting {
+                    id,
+                    url,
+                    user_initiated,
+                } => {
+                    // Penjaga tab asal-popup (6.1): berpindah
+                    // sendiri ke domain ketiga (rantai popunder
+                    // ke Shopee dsb.) = tab ditutup, dihitung
+                    // perisai tab pembuka, tercatat ter-dedupe.
+                    // Klik pengguna di dalam tab popup mematikan
+                    // penjaga; balik ke host pembuka (OAuth)
+                    // selalu boleh.
+                    let mut popup_block: Option<(usize, bool, String)> = None;
+                    if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+                        let tab = &mut self.tabs[index];
+                        if let Some(origin) = tab.popup_origin.as_mut() {
+                            if user_initiated {
+                                origin.interacted = true;
+                            } else if self.config.block_ad_popups
+                                && !self.adblock.is_whitelisted(&origin.opener_host)
+                                && popup_navigation_blocked(
+                                    &origin.opener_host,
+                                    &origin.initial_host,
+                                    &url,
+                                    user_initiated,
+                                    origin.interacted,
+                                    origin.created.elapsed().as_secs(),
+                                )
+                            {
+                                popup_block =
+                                    Some((index, tab.private, origin.opener_host.clone()));
+                            }
+                        }
+                    }
+                    if let Some((index, private, opener_host)) = popup_block {
+                        self.blocked_total_session += 1;
+                        if !private {
+                            self.blocked_log_line(
+                                &opener_host,
+                                &url,
+                                "popup: pindah sendiri ke domain lain",
+                            );
+                            self.log_line(format!(
+                                "Tab popup dari {opener_host} ditutup: berpindah sendiri ke {} tanpa klik.",
+                                host_of(&url)
+                            ));
+                        } else {
+                            self.log_line(
+                                "Tab popup privat ditutup: berpindah sendiri ke domain lain tanpa klik."
+                                    .to_string(),
+                            );
+                        }
+                        self.close_tab(index);
+                        continue;
+                    }
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.loading = true;
                         tab.blocked_count = 0;
@@ -2531,20 +2606,31 @@ impl YukiSurfApp {
                 }
                 WebEvent::NewWindow { id, url } => {
                     // Tab baru mewarisi sifat privat tab sumber.
-                    let private = self
+                    // Popup yang sampai sini sudah lolos kebijakan
+                    // 6.1 di lapisan web; tab ditandai asal-popup
+                    // agar penjaga navigasi domain ketiga berlaku.
+                    let (private, opener_host) = self
                         .tabs
                         .iter()
                         .find(|t| t.id == id)
-                        .map(|t| inherit_private(t.private))
-                        .unwrap_or(false);
+                        .map(|t| (inherit_private(t.private), host_of(&t.url)))
+                        .unwrap_or((false, String::new()));
                     if private {
                         self.log_line(
                             "Jendela baru dari tab privat dibuka sebagai tab privat.".to_string(),
                         );
-                        self.new_tab_inner(Some(url), true);
+                        self.new_tab_inner(Some(url.clone()), true);
                     } else {
                         self.log_line(format!("Jendela baru dibuka sebagai tab: {url}"));
-                        self.new_tab(Some(url));
+                        self.new_tab(Some(url.clone()));
+                    }
+                    if let Some(tab) = self.tabs.last_mut() {
+                        tab.popup_origin = Some(PopupOrigin {
+                            opener_host,
+                            initial_host: host_of(&url),
+                            created: Instant::now(),
+                            interacted: false,
+                        });
                     }
                 }
                 WebEvent::PermissionDenied { id, kind, uri } => {
@@ -7014,6 +7100,26 @@ impl YukiSurfApp {
                     if enabled { "menyala" } else { "mati" }
                 ));
             }
+            let mut block_popups = self.config.block_ad_popups;
+            if ui
+                .checkbox(&mut block_popups, "Blokir popup iklan (popunder)")
+                .changed()
+            {
+                self.config.block_ad_popups = block_popups;
+                self.adblock.set_popup_block_enabled(block_popups);
+                self.save_config();
+                self.log_line(format!(
+                    "Pemblokir popup iklan: {}.",
+                    if block_popups { "menyala" } else { "mati" }
+                ));
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Popup about:blank, popup tanpa klik, dan tab popup yang berpindah sendiri ke situs lain (mis. Shopee afiliasi) diblokir dan dihitung perisai. Tautan hasil klik, login OAuth, dan situs whitelist tetap jalan.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            );
             let total_rules: usize = self.filter_statuses.iter().map(|s| s.rule_count).sum();
             let summary = if self.filter_busy {
                 "Menyiapkan daftar filter dan scriptlet…".to_string()

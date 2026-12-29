@@ -27,6 +27,12 @@ pub struct Config {
     pub adblock_enabled: bool,
     /// Host yang adblock-nya dimatikan pengguna (whitelist).
     pub adblock_whitelist: Vec<String>,
+    /// Blokir popup iklan/popunder (6.1): popup about:blank/
+    /// data:/javascript:, popup tanpa klik pengguna, popup
+    /// yang cocok aturan $popup, dan tab asal-popup yang
+    /// berpindah sendiri ke domain ketiga. Bawaan menyala
+    /// termasuk config lama; situs whitelist bebas.
+    pub block_ad_popups: bool,
     /// Panel log request diblokir terbuka/tertutup (diingat).
     pub blocked_log_open: bool,
     /// Aturan kustom pengguna (milestone 3.1), persisten.
@@ -144,6 +150,7 @@ impl Default for Config {
             auto_update_check: true,
             adblock_enabled: true,
             adblock_whitelist: Vec::new(),
+            block_ad_popups: true,
             blocked_log_open: false,
             custom_rules: Vec::new(),
             picker_rules: Vec::new(),
@@ -505,6 +512,8 @@ mod tests {
         // Config sebelum milestone 2: adblock menyala, whitelist kosong.
         assert!(loaded.adblock_enabled);
         assert!(loaded.adblock_whitelist.is_empty());
+        // Config sebelum 6.1: pemblokir popup menyala.
+        assert!(loaded.block_ad_popups);
         assert!(!loaded.blocked_log_open);
         // Config sebelum milestone 4: Mode Beku menyala dengan
         // pemicu bawaan, tenggang 60 detik, tab tidur 15 menit.

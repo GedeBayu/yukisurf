@@ -305,6 +305,11 @@ pub struct AdblockShared {
     /// di memori, dibuang saat tab privat terakhir ditutup,
     /// tidak pernah ditulis ke config.
     private_permissions: Mutex<Vec<(String, i32, bool)>>,
+    /// Pemblokir popup iklan/popunder (6.1), toggle terpisah
+    /// dari adblock global: lapisan struktural (about:blank,
+    /// tanpa klik) tetap bekerja walau adblock global mati,
+    /// aturan $popup hanya bila adblock situs menyala.
+    popup_block: AtomicBool,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -354,6 +359,7 @@ impl AdblockShared {
             block_third_party_cookies: AtomicBool::new(false),
             site_permissions: Mutex::new(Vec::new()),
             private_permissions: Mutex::new(Vec::new()),
+            popup_block: AtomicBool::new(true),
         }
     }
 
@@ -465,6 +471,63 @@ impl AdblockShared {
         }
         let whitelist = self.whitelist.lock().unwrap();
         !whitelist.iter().any(|w| host_matches(host, w))
+    }
+
+    pub fn set_popup_block_enabled(&self, enabled: bool) {
+        self.popup_block.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn popup_block_enabled(&self) -> bool {
+        self.popup_block.load(Ordering::Relaxed)
+    }
+
+    /// Host ada di whitelist pengguna? (terlepas dari toggle
+    /// adblock global; dipakai pengecualian popup 6.1).
+    pub fn is_whitelisted(&self, host: &str) -> bool {
+        if host.is_empty() {
+            return false;
+        }
+        let whitelist = self.whitelist.lock().unwrap();
+        whitelist.iter().any(|w| host_matches(host, w))
+    }
+
+    /// Putuskan satu popup (NewWindowRequested, 6.1). Some(alasan)
+    /// = blokir. Urutan: toggle mati / situs whitelist bebas;
+    /// skema bukan web (about:blank/srcdoc, data:, javascript:,
+    /// blob:, vbscript:, kosong) selalu diblokir — ini pola
+    /// popunder window.open('about:blank') lalu location ke
+    /// situs afiliasi; popup tanpa klik pengguna diblokir;
+    /// sisanya dicek aturan $popup/$all mesin adblock.
+    /// Popup hasil klik ke http/https yang tidak cocok aturan
+    /// diizinkan (tautan target=_blank, OAuth, pembayaran).
+    pub fn check_popup(
+        &self,
+        url: &str,
+        source_url: &str,
+        user_initiated: bool,
+    ) -> Option<&'static str> {
+        let source_host = host_of(source_url);
+        let whitelisted = self.is_whitelisted(&source_host);
+        // Aturan $popup hanya ditegakkan bila adblock berlaku
+        // untuk situs sumber (global menyala, tidak whitelist).
+        let rule_blocked = if self.site_enabled(&source_host) {
+            let guard = self.engine.lock().unwrap();
+            match guard.as_ref() {
+                Some(engine) => Request::new(url, source_url, "popup", "get")
+                    .map(|request| engine.check_network_request(&request).should_block())
+                    .unwrap_or(false),
+                None => false,
+            }
+        } else {
+            false
+        };
+        popup_policy(
+            url,
+            user_initiated,
+            self.popup_block_enabled(),
+            whitelisted,
+            rule_blocked,
+        )
     }
 
     pub fn set_doc_url(&self, tab_id: u64, url: &str) {
@@ -1086,6 +1149,94 @@ if(window.MutationObserver&&document.documentElement){{
 
 /// Host dari URL (tanpa port/userinfo), huruf kecil. Kosong bila
 /// bukan URL http(s) yang masuk akal.
+/// Kebijakan popup murni (6.1), terpisah agar teruji di Linux.
+/// Some(alasan singkat) = blokir popup ini.
+pub fn popup_policy(
+    url: &str,
+    user_initiated: bool,
+    enabled: bool,
+    whitelisted: bool,
+    rule_blocked: bool,
+) -> Option<&'static str> {
+    if !enabled || whitelisted {
+        return None;
+    }
+    let trimmed = url.trim();
+    let scheme = trimmed.split(':').next().unwrap_or("").to_ascii_lowercase();
+    // about:blank/about:srcdoc adalah kendaraan popunder klasik:
+    // dibuka kosong lalu diarahkan skrip ke situs afiliasi
+    // (mis. Shopee). data:/javascript:/blob:/vbscript: tidak
+    // pernah popup sah. Skema web + berkas lokal + mailto/tel
+    // diteruskan ke pemeriksaan berikutnya.
+    if trimmed.is_empty()
+        || matches!(
+            scheme.as_str(),
+            "about" | "data" | "javascript" | "blob" | "vbscript"
+        )
+    {
+        return Some("popup kosong/skema bukan web");
+    }
+    if !user_initiated {
+        return Some("popup tanpa klik pengguna");
+    }
+    if rule_blocked {
+        return Some("aturan $popup");
+    }
+    None
+}
+
+/// Host awal popup yang dikenal sebagai gerbang masuk/bayar:
+/// redirect lanjutannya ke domain ketiga adalah alur sah
+/// (mis. accounts.google.com -> situs tujuan), bukan popunder.
+const POPUP_AUTH_HOSTS: &[&str] = &[
+    "accounts.google.com",
+    "login.microsoftonline.com",
+    "login.live.com",
+    "appleid.apple.com",
+    "www.facebook.com",
+    "www.paypal.com",
+    "checkout.stripe.com",
+];
+
+/// Penjaga navigasi tab asal-popup (6.1): popup yang lolos
+/// (hasil klik, http/https) tidak boleh berpindah sendiri —
+/// tanpa klik pengguna di dalam tab popup — ke domain ketiga
+/// (bukan host awal popup, bukan host pembuka) dalam 60 detik
+/// pertama. Ini menangkap rantai about/perantara -> Shopee
+/// afiliasi. Balik ke host pembuka (callback OAuth/pembayaran)
+/// selalu boleh; klik pengguna di dalam popup mematikan
+/// penjaga; navigasi sah pengguna ke Shopee di tab biasa
+/// tidak pernah disentuh karena tab itu bukan asal-popup.
+pub fn popup_navigation_blocked(
+    opener_host: &str,
+    initial_host: &str,
+    target_url: &str,
+    user_initiated: bool,
+    interacted: bool,
+    elapsed_secs: u64,
+) -> bool {
+    if user_initiated || interacted || elapsed_secs > 60 {
+        return false;
+    }
+    let target_host = host_of(target_url);
+    if target_host.is_empty() {
+        return false;
+    }
+    if !initial_host.is_empty() && host_matches(&target_host, initial_host) {
+        return false;
+    }
+    if !opener_host.is_empty() && host_matches(&target_host, opener_host) {
+        return false;
+    }
+    if POPUP_AUTH_HOSTS
+        .iter()
+        .any(|auth| host_matches(initial_host, auth))
+    {
+        return false;
+    }
+    true
+}
+
 pub fn host_of(url: &str) -> String {
     let rest = match url.split_once("://") {
         Some((_, rest)) => rest,
@@ -2947,5 +3098,133 @@ mod tests {
             "filter prosedural harus terkumpul: css={}",
             cosmetic.css
         );
+    }
+    #[test]
+    fn popup_policy_table() {
+        // Kendaraan popunder: diblokir walau hasil klik.
+        for url in [
+            "about:blank",
+            "about:srcdoc",
+            "data:text/html,<script>1</script>",
+            "javascript:window.open()",
+            "blob:https://youtube.com/abc",
+            "",
+        ] {
+            assert!(
+                popup_policy(url, true, true, false, false).is_some(),
+                "{url}"
+            );
+        }
+        // Popup https tanpa klik: diblokir.
+        assert!(popup_policy("https://shopee.co.id/", false, true, false, false).is_some());
+        // Klik pengguna ke https: boleh (tautan/OAuth/bayar),
+        // termasuk Shopee yang memang diklik sendiri.
+        assert!(popup_policy("https://shopee.co.id/", true, true, false, false).is_none());
+        // Aturan $popup mengalahkan klik.
+        assert!(popup_policy("https://ads.example.com/", true, true, false, true).is_some());
+        // Toggle mati / situs whitelist: bebas semua.
+        assert!(popup_policy("about:blank", false, false, false, true).is_none());
+        assert!(popup_policy("about:blank", false, true, true, true).is_none());
+    }
+
+    #[test]
+    fn popup_rule_engine() {
+        let shared = shared_with(
+            "||popads.example.com^$popup\n@@||popads.example.com/ok^$popup\n||plain.example.com^\n",
+        );
+        let src = "https://www.youtube.com/watch?v=x";
+        // $popup cocok walau hasil klik.
+        assert!(shared
+            .check_popup("https://popads.example.com/land", src, true)
+            .is_some());
+        // Pengecualian $popup dihormati.
+        assert!(shared
+            .check_popup("https://popads.example.com/ok", src, true)
+            .is_none());
+        // Aturan jaringan tanpa tipe tidak memblokir popup
+        // (semantik adblock-rust/uBO), hanya $popup/$all.
+        assert!(shared
+            .check_popup("https://plain.example.com/", src, true)
+            .is_none());
+        // about:blank dari YouTube: diblokir di sumber, jadi
+        // tidak pernah sempat diarahkan ke Shopee.
+        assert!(shared.check_popup("about:blank", src, true).is_some());
+        // Whitelist situs sumber membebaskan.
+        let shared = AdblockShared::new(true, vec!["youtube.com".to_string()]);
+        assert!(shared.check_popup("about:blank", src, false).is_none());
+    }
+
+    #[test]
+    fn popup_navigation_guard() {
+        // Rantai perantara -> Shopee tanpa klik: tutup.
+        assert!(popup_navigation_blocked(
+            "www.youtube.com",
+            "ads.example.net",
+            "https://shopee.co.id/affiliate",
+            false,
+            false,
+            2
+        ));
+        // Awal kosong (about) -> Shopee: tutup.
+        assert!(popup_navigation_blocked(
+            "www.youtube.com",
+            "",
+            "https://shopee.co.id/",
+            false,
+            false,
+            1
+        ));
+        // Callback OAuth balik ke host pembuka: boleh.
+        assert!(!popup_navigation_blocked(
+            "www.detik.com",
+            "accounts.google.com",
+            "https://www.detik.com/auth/callback",
+            false,
+            false,
+            5
+        ));
+        // Gerbang masuk lanjut ke domain ketiga: boleh.
+        assert!(!popup_navigation_blocked(
+            "www.detik.com",
+            "accounts.google.com",
+            "https://www.youtube.com/",
+            false,
+            false,
+            5
+        ));
+        // Klik pengguna di dalam popup / sudah interaksi /
+        // lewat 60 detik / host sama: boleh.
+        assert!(!popup_navigation_blocked(
+            "www.youtube.com",
+            "ads.example.net",
+            "https://shopee.co.id/",
+            true,
+            false,
+            2
+        ));
+        assert!(!popup_navigation_blocked(
+            "www.youtube.com",
+            "ads.example.net",
+            "https://shopee.co.id/",
+            false,
+            true,
+            2
+        ));
+        assert!(!popup_navigation_blocked(
+            "www.youtube.com",
+            "ads.example.net",
+            "https://shopee.co.id/",
+            false,
+            false,
+            61
+        ));
+        assert!(!popup_navigation_blocked(
+            "www.youtube.com",
+            "shopee.co.id",
+            "https://shopee.co.id/produk",
+            false,
+            false,
+            2
+        ));
     }
 }

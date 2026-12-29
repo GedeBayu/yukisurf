@@ -693,6 +693,32 @@ dan pengompilasi/pengunggah installer Setup + SHA-256 pada tag.
 Sejak milestone 1.1 pengguna update dari dalam aplikasi (dua klik);
 unduh manual hanya untuk memasang 1.1 pertama kali.
 
+## Pemblokir popup/popunder (milestone 6.1)
+
+Screenshot pemilik 2026-12-29: YouTube terpental tab
+about:blank, terkadang langsung Shopee. Kebijakan di
+`adblock::popup_policy` + `AdblockShared::check_popup`
+(dipanggil handler NewWindowRequested di `web.rs`,
+IsUserInitiated dibaca dari args): toggle config
+`block_ad_popups` bawaan menyala termasuk config lama,
+whitelist situs sumber bebas; skema about/data/
+javascript/blob/vbscript/kosong diblokir walau klik
+(kendaraan popunder), tanpa klik diblokir, aturan
+mesin tipe request "popup" ($popup/$all; tanpa tipe
+tidak cocok) diblokir; sisanya jadi tab. Terblokir =
+event Blocked kind "popup: <alasan>" (perisai + log
+ter-dedupe, privat hanya hitungan). Penjaga shell:
+tab hasil popup ditandai `Tab.popup_origin`
+(opener/initial host, waktu, interacted); NavStarting
+membawa user_initiated; `popup_navigation_blocked`
+menutup tab yang pindah sendiri ke domain ketiga
+dalam 60 detik (balik ke opener/gerbang auth dikenal
+boleh; klik di tab popup dan navigate_tab pengguna
+mematikan penjaga). Jangan longgarkan about:blank
+tanpa penjaga: itu jalur Shopee-nya. Batas: popup
+https afiliasi langsung hasil klik jebakan tanpa
+aturan $popup tidak terbedakan dari target=_blank sah.
+
 ## Batas verifikasi
 
 Perilaku WebView2 (fokus, shortcut, resize/DPI, airspace panel,

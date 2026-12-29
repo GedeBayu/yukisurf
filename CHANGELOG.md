@@ -1,5 +1,44 @@
 # Changelog YukiSurf
 
+## v0.1.0-milestone.6.1 — Pemblokir popup/popunder
+
+Screenshot pemilik 2026-12-29: saat menonton YouTube
+terpental ke tab about:blank, terkadang langsung masuk
+Shopee — pola popunder afiliasi window.open('about:blank')
+lalu diarahkan skrip. Kebijakan popup berlapis di
+NewWindowRequested (toggle "Blokir popup iklan
+(popunder)" di Pengaturan > Adblock, bawaan menyala
+termasuk config lama, situs whitelist bebas):
+
+- Popup about:blank/about:srcdoc/data:/javascript:/blob:/
+  vbscript:/kosong diblokir di sumber walau hasil klik —
+  tidak pernah jadi tab, jadi tidak sempat diarahkan ke
+  Shopee. Popup tanpa klik pengguna (IsUserInitiated
+  WebView2) diblokir. Popup yang cocok aturan $popup/$all
+  mesin adblock diblokir walau hasil klik (pengecualian
+  @@$popup dihormati; aturan jaringan tanpa tipe tidak
+  memblokir popup, semantik uBO/adblock-rust).
+- Penjaga tab asal-popup: popup yang lolos (klik,
+  http/https) tidak boleh berpindah sendiri tanpa klik
+  ke domain ketiga (bukan host awal, bukan host pembuka)
+  dalam 60 detik pertama — rantai perantara -> Shopee
+  ditutup. Balik ke host pembuka (callback OAuth/bayar)
+  dan gerbang masuk dikenal (accounts.google.com dsb.)
+  selalu boleh; klik pengguna di dalam tab popup atau
+  navigasi address bar/bookmark mematikan penjaga.
+  Shopee yang dibuka/diklik sendiri di tab biasa tidak
+  pernah diblokir.
+- Popup terblokir dihitung perisai + log request
+  diblokir ter-dedupe xN dengan alasan; tab privat hanya
+  dihitung, URL tidak dicatat.
+- Batas jujur: popup https langsung ke situs afiliasi
+  hasil klik jebakan yang tidak cocok aturan $popup
+  masih bisa lolos sebagai tab (tidak bisa dibedakan
+  dari tautan target=_blank sah oleh WebView2); penjaga
+  domain ketiga dan aturan daftar menutup rantai
+  lanjutannya. Situs yang popup sahnya terganggu:
+  whitelist perisai atau matikan toggle.
+
 ## v0.1.0-milestone.6 — Installer + browser default
 
 Disetujui pemilik 2026-12-29 setelah 5.2.1 lolos uji

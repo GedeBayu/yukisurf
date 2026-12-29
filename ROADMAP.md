@@ -457,6 +457,29 @@ yang sudah terbukti di laptop pemilik.
          data terhapus
 - [ ] Kunci v0.1.0 rilis penuh setelah tes di atas lolos
 
+### Milestone 6.1 — Pemblokir popup/popunder (selesai dibangun)
+
+Screenshot pemilik 2026-12-29: YouTube terpental ke
+tab about:blank, terkadang langsung Shopee (popunder
+afiliasi).
+
+- [x] NewWindowRequested: blokir skema bukan web
+      (about/data/javascript/blob/vbscript/kosong) walau
+      hasil klik, blokir tanpa IsUserInitiated, blokir
+      aturan $popup/$all (pengecualian dihormati)
+- [x] Penjaga tab asal-popup 60 detik: pindah sendiri
+      ke domain ketiga ditutup; balik ke pembuka dan
+      gerbang masuk dikenal boleh; klik pengguna /
+      navigasi sendiri mematikan penjaga
+- [x] Toggle Pengaturan > Adblock bawaan menyala,
+      whitelist bebas, hitungan perisai + log
+      ter-dedupe beralasan, privat tersamar
+- [ ] Konfirmasi laptop pemilik: tonton YouTube di
+      situs pemicu, tidak terpental about:blank/Shopee;
+      log diblokir menunjukkan baris popup xN; tautan
+      target=_blank dan login OAuth tetap jalan;
+      buka Shopee sendiri tetap jalan
+
 ## Tertunda / belum dijadwalkan
 
 - Workspace/profil berganda, split view, reader mode, penerjemah

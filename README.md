@@ -175,7 +175,17 @@ mengompilasi installer tiap push dan mengunggah
 Setup + SHA-256 ke rilis tag (total 6 aset bersama
 exe/zip). Setelah tes instal/default/uninstall di
 laptop pemilik lolos, v0.1.0 dikunci sebagai rilis
-penuh. Tes isolasi privat dan fitur harian masih
+penuh. Milestone 6.1 — **pemblokir popup/popunder**
+(screenshot pemilik 2026-12-29 terpental about:blank/
+Shopee saat YouTube): popup about:blank/data:/
+javascript:, popup tanpa klik, dan popup aturan
+$popup diblokir di sumber; tab asal-popup yang
+berpindah sendiri ke domain ketiga dalam 60 detik
+ditutup (callback OAuth balik ke pembuka boleh, klik
+pengguna mematikan penjaga, Shopee yang dibuka sendiri
+tidak diblokir); toggle di Pengaturan > Adblock,
+whitelist bebas, terhitung perisai + log ter-dedupe.
+Tes isolasi privat dan fitur harian masih
 pending. Iklan first-party tetap kucing-kucingan tanpa
 jaminan 100%.
 CNAME uncloaking ditunda (ongkos latensi/privasi DNS).

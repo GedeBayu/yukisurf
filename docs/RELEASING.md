@@ -42,7 +42,10 @@ distribusi utama.
    `-Repair`/`-Upgrade`/`-RestoreBackup`/shortcut/`-Uninstall`
    ada di `Get-Help .\YukiSurf.ps1 -Examples`.
 5. Buat GitHub Release dengan tag `v<versi>` (prerelease untuk
-   milestone yang belum lengkap), unggah zip + `.sha256` +
+   milestone yang belum lengkap; v0.1.0 adalah rilis penuh
+   terkunci 2026-12-30 setelah tes gerbang installer/default/
+   uninstall-simpan-data/popup lolos di laptop pemilik, jadi
+   publish-nya BUKAN prerelease), unggah zip + `.sha256` +
    `YukiSurf.exe` + `YukiSurf.exe.sha256` (boleh sekalian
    `YukiSurf.ps1` + `.sha256`; CI akan menimpanya `--clobber`
    dengan hasil build CI), tulis catatan rilis berbahasa
@@ -52,7 +55,7 @@ distribusi utama.
    dikompilasi CI di setiap push. CI juga membuat
    `YukiSurf.ps1` dari exe hasil build CI (staging `YukiSurf.exe`,
    zip berisi tepat berkas itu, generator di atas; versi dari tag
-   tanpa `v`, fallback non-tag `0.1.0-milestone.6.1`), menulis
+   tanpa `v`, fallback non-tag `0.1.0`), menulis
    `YukiSurf.ps1.sha256` format `<hash>  YukiSurf.ps1`, menguji
    `pwsh -NoProfile -File dist/YukiSurf.ps1 -VerifyOnly` dan
    `-SelfTest` di Windows CI (gagal bila exit bukan 0), dan

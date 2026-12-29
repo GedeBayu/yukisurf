@@ -19,7 +19,7 @@
 ; Kompilasi lokal (exe rilis ada di ..\dist\YukiSurf.exe):
 ;   ISCC.exe installer\YukiSurf.iss
 ; CI GitHub mengompilasi dari target\release dan menimpa versi:
-;   ISCC.exe /DMyAppVersion=0.1.0-milestone.6 ^
+;   ISCC.exe /DMyAppVersion=0.1.0 ^
 ;            /DMyAppExe=<path absolut yukisurf.exe> installer\YukiSurf.iss
 ;
 ; Binary belum ditandatangani kode, jadi Windows SmartScreen
@@ -30,7 +30,7 @@
 ; Indonesia untuk tugas, entri jalan, dan pertanyaan hapus data.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0-milestone.6"
+  #define MyAppVersion "0.1.0"
 #endif
 #ifndef MyAppExe
   #define MyAppExe "..\dist\YukiSurf.exe"

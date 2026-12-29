@@ -675,14 +675,20 @@ Disetujui pemilik 2026-12-29 setelah 5.2.1 disetujui
   SHA-256 dan `YukiSurf.ps1` + SHA-256 ke rilis tag
   (tunggu rilis manual maks 10 menit, `--clobber`,
   permissions contents: write) — total 8 aset. Versi
-  non-tag bawaan skrip CI `0.1.0-milestone.6.1`;
+  non-tag bawaan skrip CI `0.1.0`;
   naikkan bersama CURRENT_VERSION.
-- Belum teruji di Windows asli: instal/uninstall
-  Setup, AppMutex menutup instance, pipe antar-proses,
-  fokus dari minimize, deep link ms-settings, status
-  UserChoice, serah-terima mutex updater. Checklist
-  sekali jalan di ROADMAP milestone 6; v0.1.0 dikunci
-  rilis penuh hanya setelah checklist itu lolos.
+- Terkonfirmasi di laptop pemilik 2026-12-30 (tes satu
+  jalan 6 langkah semua lolos): Setup 6.1 terpasang, data
+  lama utuh, browser default + link aplikasi lain membuka
+  tab di jendela yang sama, popup tidak terpental,
+  uninstall menjawab No (simpan data) + pasang lagi data
+  kembali. Karena itu v0.1.0 dikunci rilis penuh
+  2026-12-30, isi sama 6.1 tanpa perubahan fitur, publish
+  GitHub menyusul (belum terbit; jangan klaim sudah).
+  Rincian yang tidak disebut dalam 6 langkah itu (mis.
+  fokus dari minimize, serah-terima mutex updater dua
+  klik dari salinan terpasang, uninstall Yes) jangan
+  diklaim terkonfirmasi terpisah.
 
 ## Build & rilis
 
@@ -690,7 +696,9 @@ Lihat [docs/RELEASING.md](docs/RELEASING.md). Ringkasnya: fmt +
 clippy (termasuk target Windows) + tes, cross-compile
 `cargo xwin build --release --target x86_64-pc-windows-msvc` dari
 Linux, kemas zip + exe lepas, masing-masing `.sha256`, rilis
-prerelease per milestone di GitHub, CI Windows sebagai verifikasi
+per milestone di GitHub (prerelease untuk milestone; v0.1.0
+rilis penuh terkunci 2026-12-30, publish menyusul), CI Windows
+sebagai verifikasi
 dan pengompilasi/pengunggah installer Setup + SHA-256 serta
 pembuat/penguji/pengunggah `YukiSurf.ps1` + SHA-256 pada tag
 (total 8 aset). Sejak milestone 1.1 pengguna update dari dalam
@@ -768,7 +776,7 @@ di-uninstall lewat Pengaturan Windows agar registrasi bersih.
 CI: langkah "Generate and test YukiSurf.ps1" menyalin
 `target/release/yukisurf.exe` jadi staging `YukiSurf.exe`, membuat
 zip berisi tepat berkas itu, menjalankan generator (versi dari tag
-`v*` tanpa `v`, fallback non-tag `0.1.0-milestone.6.1`), menulis
+`v*` tanpa `v`, fallback non-tag `0.1.0`), menulis
 `YukiSurf.ps1.sha256` format `<hash>  YukiSurf.ps1`, lalu
 `pwsh -NoProfile -File dist/YukiSurf.ps1 -VerifyOnly` dan
 `-SelfTest` (gagal bila exit bukan 0), upload artifact, dan pada
@@ -778,9 +786,11 @@ dari exe manual cross-compile; updater tetap mengonsumsi aset
 `YukiSurf.exe` manual.
 
 Status perangkat: screenshot pemilik 2026-12-30 menunjukkan 6.1
-terpasang dan sudah versi terbaru dengan log pembaruan bersih.
-Jalan PowerShell launcher 1.1.1 di perangkat pemilik masih pending
-(`-VerifyOnly`, `-SelfTest`, jalan biasa tanpa menimpa).
+terpasang dan sudah versi terbaru dengan log pembaruan bersih,
+dan tes gerbang v0.1.0 hari yang sama lolos (lihat bagian
+installer). Jalan PowerShell launcher 1.1.1 di perangkat pemilik
+masih pending (`-VerifyOnly`, `-SelfTest`, jalan biasa tanpa
+menimpa) — tidak termasuk 6 langkah tes gerbang.
 
 ## Batas verifikasi
 
@@ -796,10 +806,12 @@ di atas WebView2, gerbang jendela depan, Ctrl+Shift+H dari
 halaman, drag title bar), isolasi InPrivate asli (login
 privat vs biasa, bersih setelah tab privat terakhir tutup),
 jeda/lanjut/batal unduhan asli, Find native, ZoomFactor
-asli, installer Inno Setup, pipe single-instance antar-proses,
-registrasi/status browser default, dan deep link Pengaturan
-Aplikasi default **tidak bisa dites dari Linux** — hanya
-terkompilasi; logika murninya teruji unit. Mesin
+asli **tidak bisa dites dari Linux** — hanya terkompilasi;
+logika murninya teruji unit. Installer Inno Setup, pipe
+single-instance, registrasi/status browser default, dan deep
+link Pengaturan Aplikasi default juga tidak bisa dites dari
+Linux, tetapi jalur utamanya sudah terkonfirmasi di laptop
+pemilik 2026-12-30 (tes gerbang v0.1.0 di atas). Mesin
 adblock dan perakitan scriptlet teruji di Linux dengan daftar serta
 sumber daya sungguhan; hasil anti-iklan YouTube tetap hanya terbukti
 di laptop pemilik. Setiap milestone wajib disertai

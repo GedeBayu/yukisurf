@@ -1,9 +1,30 @@
 # Changelog YukiSurf
 
-## Belum dirilis — YukiSurf.ps1 offline launcher 1.1.1
+## v0.1.0 — Rilis penuh terkunci (2026-12-30; publish menyusul)
 
-Bahan agar agen lain bisa ikut mengerjakan, diterapkan ke repo
-(publish menyusul): satu berkas PowerShell offline dengan
+Isi sama persis dengan milestone 6.1, tanpa perubahan fitur;
+nomor versi dikunci jadi rilis penuh setelah gerbang tes lolos
+di laptop pemilik 2026-12-30. Tes satu jalan 6 langkah semua
+berhasil: Setup 6.1 terpasang, data lama utuh, browser default
++ link dari aplikasi lain membuka tab di jendela yang sama,
+popup tidak terpental lagi, uninstall menjawab No (simpan
+data) lalu pasang lagi data kembali. Belum diklaim terbit —
+publish GitHub menyusul sebagai rilis penuh (bukan prerelease)
+dengan 8 aset: Setup, zip, exe lepas, `YukiSurf.ps1`,
+masing-masing `.sha256`; Setup + ps1 diunggah CI pada tag.
+`compare_versions("0.1.0", "0.1.0-milestone.6.1")` teruji
+Greater, jadi pengguna 6.1 ditawari update dua klik.
+
+Tetap jujur tertunda/belum terbukti (tidak diklaim lolos):
+CNAME uncloaking sengaja ditunda (ongkos latensi/privasi DNS);
+isolasi tab privat, ukuran CPU/RAM Mode Beku + mini player +
+pemicu AutoCAD/Revit, ukur ulang 10 lagu, dan kategori unduhan
+lain/Nanti/Batal masih built-but-untested di perangkat.
+
+Termasuk di rilis ini, YukiSurf.ps1 offline launcher 1.1.1 —
+bahan agar agen lain bisa ikut mengerjakan (sudah diterapkan
+ke repo dan ditambahkan ke rilis 6.1 pada 2026-12-30): satu
+berkas PowerShell offline dengan
 `YukiSurf.exe` tertanam (zip base64, SHA-256 payload + exe
 diverifikasi) untuk pasang pertama/repair/laptop baru.
 
@@ -31,7 +52,8 @@ diverifikasi) untuk pasang pertama/repair/laptop baru.
   bersama exe/zip manual).
 - Screenshot pemilik 2026-12-30: 6.1 terpasang dan sudah versi
   terbaru, log pembaruan bersih. Jalan PowerShell 1.1.1 di
-  perangkat pemilik masih pending.
+  perangkat pemilik masih pending (tidak termasuk 6 langkah
+  tes gerbang v0.1.0).
 
 ## v0.1.0-milestone.6.1 — Pemblokir popup/popunder
 

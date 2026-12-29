@@ -11,6 +11,21 @@ Edge/Chrome dan update keamanan mesinnya diurus Microsoft.
 
 ## Status
 
+**v0.1.0 — rilis penuh terkunci 2026-12-30** (publish menyusul;
+belum diklaim terbit). Isinya sama dengan milestone 6.1, tanpa
+perubahan fitur: yang berubah hanya nomor versi dikunci. Gerbangnya
+lolos di laptop pemilik 2026-12-30, tes satu jalan 6 langkah semua
+berhasil: Setup 6.1 terpasang, data lama utuh, browser default +
+link dari aplikasi lain membuka tab di jendela yang sama, popup
+tidak terpental lagi, dan uninstall menjawab No (simpan data) lalu
+pasang lagi data kembali. Rilisnya 8 aset: Setup, zip, exe lepas,
+dan `YukiSurf.ps1`, masing-masing dengan `.sha256`; Setup + ps1
+diunggah CI pada tag. Yang tetap jujur belum selesai: CNAME
+uncloaking sengaja ditunda, dan beberapa hal terbangun belum
+terbukti di perangkat (isolasi tab privat, ukuran CPU/RAM Mode
+Beku + mini player + pemicu AutoCAD/Revit, ukur ulang 10 lagu,
+kategori unduhan lain/Nanti/Batal) — lihat ROADMAP.
+
 Milestone 3.1.4 — fondasi (shell, multi-tab, navigasi, session
 restore, pengaturan tersimpan, log diagnostik live, cek komponen
 web, copy-paste address bar + menu klik-kanan), updater dua klik di
@@ -173,10 +188,10 @@ Windows 11 mewajibkan pilihan akhir oleh pengguna,
 status default dibaca jujur dari UserChoice. CI
 mengompilasi installer tiap push dan mengunggah
 Setup + SHA-256 serta `YukiSurf.ps1` + SHA-256 ke
-rilis tag (total 8 aset bersama exe/zip). Setelah
-tes instal/default/uninstall di
-laptop pemilik lolos, v0.1.0 dikunci sebagai rilis
-penuh. Milestone 6.1 — **pemblokir popup/popunder**
+rilis tag (total 8 aset bersama exe/zip). Tes
+instal/default/uninstall-simpan-data itu lolos di laptop
+pemilik 2026-12-30, jadi v0.1.0 dikunci sebagai rilis
+penuh (publish menyusul). Milestone 6.1 — **pemblokir popup/popunder**
 (screenshot pemilik 2026-12-29 terpental about:blank/
 Shopee saat YouTube): popup about:blank/data:/
 javascript:, popup tanpa klik, dan popup aturan
@@ -187,9 +202,10 @@ pengguna mematikan penjaga, Shopee yang dibuka sendiri
 tidak diblokir); toggle di Pengaturan > Adblock,
 whitelist bebas, terhitung perisai + log ter-dedupe.
 Screenshot pemilik 2026-12-30: 6.1 terpasang dan
-sudah versi terbaru, log pembaruan bersih.
-Tes isolasi privat dan fitur harian masih
-pending. Iklan first-party tetap kucing-kucingan tanpa
+sudah versi terbaru, log pembaruan bersih; tes satu jalan
+hari yang sama mengonfirmasi popup tidak terpental lagi.
+Tes isolasi privat dan sebagian fitur harian masih
+pending (belum diklaim lolos). Iklan first-party tetap kucing-kucingan tanpa
 jaminan 100%.
 CNAME uncloaking ditunda (ongkos latensi/privasi DNS).
 Lihat [ROADMAP.md](ROADMAP.md).

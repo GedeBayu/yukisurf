@@ -437,7 +437,11 @@ yang sudah terbukti di laptop pemilik.
       mengunggah Setup + SHA-256 dan YukiSurf.ps1 +
       SHA-256 ke rilis tag (8 aset total bersama
       exe/zip + SHA-256 manual)
-- [ ] Konfirmasi laptop pemilik (sekali jalan):
+- [x] Konfirmasi laptop pemilik (sekali jalan, lolos
+      2026-12-30): Setup 6.1 terpasang, data lama utuh,
+      browser default + link aplikasi lain satu jendela,
+      uninstall No simpan data + pasang lagi data kembali.
+      Rincian checklist asal:
       1. Pasang Setup: tanpa admin, masuk
          `%LOCALAPPDATA%\Programs\YukiSurf`, shortcut
          Start Menu ada, Desktop hanya bila dicentang,
@@ -456,9 +460,10 @@ yang sudah terbukti di laptop pemilik.
          utuh dan registrasi default bersih; pasang lagi
          data kembali; (opsional) uninstall pilih Yes =
          data terhapus
-- [ ] Kunci v0.1.0 rilis penuh setelah tes di atas lolos
+- [x] Kunci v0.1.0 rilis penuh setelah tes di atas lolos
+      (terkunci 2026-12-30; publish menyusul, belum terbit)
 
-### Milestone 6.1 — Pemblokir popup/popunder (selesai dibangun)
+### Milestone 6.1 — Pemblokir popup/popunder (selesai; popup terkonfirmasi)
 
 Screenshot pemilik 2026-12-29: YouTube terpental ke
 tab about:blank, terkadang langsung Shopee (popunder
@@ -475,11 +480,12 @@ afiliasi).
 - [x] Toggle Pengaturan > Adblock bawaan menyala,
       whitelist bebas, hitungan perisai + log
       ter-dedupe beralasan, privat tersamar
-- [ ] Konfirmasi laptop pemilik: tonton YouTube di
-      situs pemicu, tidak terpental about:blank/Shopee;
-      log diblokir menunjukkan baris popup xN; tautan
-      target=_blank dan login OAuth tetap jalan;
-      buka Shopee sendiri tetap jalan
+- [x] Konfirmasi laptop pemilik 2026-12-30: popup tidak
+      terpental lagi (bagian tes gerbang v0.1.0)
+- [ ] Belum terkonfirmasi terpisah: log diblokir
+      menunjukkan baris popup xN; tautan target=_blank dan
+      login OAuth tetap jalan; buka Shopee sendiri tetap
+      jalan
 
 ### YukiSurf.ps1 offline — launcher 1.1.1 (bahan agen lain)
 
@@ -509,7 +515,41 @@ YukiSurf (updater dua klik), script lama tidak menurunkan versi.
       `-VerifyOnly`, `-SelfTest`, jalan biasa tanpa menimpa
       exe terpasang
 
+### v0.1.0 — Rilis penuh terkunci (2026-12-30; publish menyusul)
+
+- [x] Tes gerbang satu jalan 6 langkah lolos di laptop
+      pemilik: Setup, data utuh, browser default + link
+      aplikasi lain satu jendela, popup tidak terpental,
+      uninstall No + pasang lagi data kembali
+- [x] Versi dikunci 0.1.0 (updater/Cargo/installer/CI
+      fallback), isi sama 6.1 tanpa perubahan fitur,
+      urutan versi 0.1.0 > milestone.6.1 teruji
+- [ ] Publish GitHub rilis penuh v0.1.0 (bukan prerelease),
+      8 aset: Setup, zip, exe, YukiSurf.ps1, masing-masing
+      .sha256; Setup + ps1 diunggah CI tag
+
 ## Tertunda / belum dijadwalkan
+
+Sengaja ditunda (keputusan eksplisit):
+
+- CNAME uncloaking — ditunda sejak 3.1 (ongkos
+  latensi/privasi DNS); satu-satunya fitur yang sengaja
+  belum dibangun
+
+Terbangun tetapi belum terbukti di perangkat pemilik
+(jangan diklaim lolos):
+
+- Isolasi tab privat (login privat vs biasa, bersih
+  setelah tab privat terakhir ditutup)
+- Mode Beku terukur: CPU/RAM sebelum-sesudah, mini
+  player + tombol media, pemicu AutoCAD/Revit, log audio
+  tanpa spam pasangan berhenti/terdeteksi
+- Ukur ulang 10 lagu yang sama (YouTube/YouTube Music/
+  Spotify lawan baseline milestone 3 dan Brave 2/10)
+- Kategori unduhan lain (pdf/mp3/exe/mp4/lainnya),
+  antrean Nanti, dan Batal pada dialog unduhan
+- Jalan PowerShell launcher 1.1.1 di perangkat
+  (-VerifyOnly/-SelfTest/jalan biasa tanpa menimpa)
 
 - Workspace/profil berganda, split view, reader mode, penerjemah
   halaman, screenshot, command palette

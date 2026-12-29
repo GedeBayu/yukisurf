@@ -29,6 +29,14 @@ bebas fork, ubah, dan kirim pull request tanpa izin khusus.
   menurunkan versi hasil updater. CI membuat + menguji
   `-VerifyOnly`/`-SelfTest` dan mengunggah ps1 pada tag (8 aset).
 
+Versi saat ini **v0.1.0 rilis penuh terkunci 2026-12-30**
+(isi sama milestone 6.1; publish menyusul). CNAME uncloaking
+sengaja ditunda dan beberapa hal terbangun belum terbukti di
+perangkat pemilik (isolasi privat, Mode Beku terukur/mini
+player/pemicu AutoCAD-Revit, ukur ulang 10 lagu, kategori
+unduhan lain/Nanti/Batal) — jangan klaim lolos tanpa bukti
+perangkat; daftar jujurnya di ROADMAP.
+
 ## Pemeriksaan wajib sebelum PR
 
 ```sh

@@ -172,8 +172,9 @@ yang membuka Pengaturan Aplikasi default Windows —
 Windows 11 mewajibkan pilihan akhir oleh pengguna,
 status default dibaca jujur dari UserChoice. CI
 mengompilasi installer tiap push dan mengunggah
-Setup + SHA-256 ke rilis tag (total 6 aset bersama
-exe/zip). Setelah tes instal/default/uninstall di
+Setup + SHA-256 serta `YukiSurf.ps1` + SHA-256 ke
+rilis tag (total 8 aset bersama exe/zip). Setelah
+tes instal/default/uninstall di
 laptop pemilik lolos, v0.1.0 dikunci sebagai rilis
 penuh. Milestone 6.1 — **pemblokir popup/popunder**
 (screenshot pemilik 2026-12-29 terpental about:blank/
@@ -185,6 +186,8 @@ ditutup (callback OAuth balik ke pembuka boleh, klik
 pengguna mematikan penjaga, Shopee yang dibuka sendiri
 tidak diblokir); toggle di Pengaturan > Adblock,
 whitelist bebas, terhitung perisai + log ter-dedupe.
+Screenshot pemilik 2026-12-30: 6.1 terpasang dan
+sudah versi terbaru, log pembaruan bersih.
 Tes isolasi privat dan fitur harian masih
 pending. Iklan first-party tetap kucing-kucingan tanpa
 jaminan 100%.
@@ -210,6 +213,49 @@ Windows SmartScreen mungkin memberi peringatan.
 Data pengguna (pengaturan, sesi tab, profil, log, daftar filter,
 dan sumber daya scriptlet)
 tersimpan di `%LOCALAPPDATA%\YukiSurf\`.
+
+## YukiSurf.ps1 (offline, exe tertanam)
+
+Alternatif satu berkas PowerShell untuk pasang pertama/repair/laptop
+baru: `YukiSurf.ps1` memuat `YukiSurf.exe` versi rilis itu di
+dalamnya (zip base64, diverifikasi SHA-256 payload + exe), tanpa
+internet dan tanpa admin.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\YukiSurf.ps1
+powershell -ExecutionPolicy Bypass -File .\YukiSurf.ps1 -VerifyOnly
+powershell -ExecutionPolicy Bypass -File .\YukiSurf.ps1 -SelfTest
+```
+
+Perilaku bawaan: jalan pertama memasang ke
+`%LOCALAPPDATA%\Programs\YukiSurf`, jalan berikutnya menjalankan exe
+yang sudah ada tanpa menimpanya. **Sesudah pasang pertama, update
+hanya dari dalam YukiSurf** (Pengaturan > Pembaruan, dua klik);
+script lama tidak menurunkan versi hasil updater. Mode eksplisit:
+`-Info`, `-InstallOnly`, `-Repair`/`-ForceReinstall`, `-Upgrade`
+(hanya bila penanda terbukti lebih lama), `-RestoreBackup`,
+`-CreateShortcut`/`-RemoveShortcut`, `-Uninstall` (data dipertahankan
+kecuali `-RemoveData` + konfirmasi). Bantuan lengkap:
+`Get-Help .\YukiSurf.ps1 -Examples`. Pola script-mengeluarkan-exe
+bisa dicurigai Defender/antivirus; periksa `.sha256` atau
+`-VerifyOnly` bila ragu. Browser default tetap menunjuk exe hasil
+ekstrak, bukan berkas `.ps1`.
+
+Untuk agen/pengembang lain: sumber launcher 1.1.1 adalah
+`tools/yukisurf_ps1_template.ps1` (launcher 1.1.0 dari agen lain
+diaudit Shota; lubang downgrade `-Upgrade` diperbaiki di 1.1.1) dan
+generatornya `tools/make_offline_ps1.py`. **Jangan edit
+`YukiSurf.ps1` hasil generate atau payload-nya manual** — ubah
+template, lalu regenerate:
+
+```sh
+python3 tools/make_offline_ps1.py <versi> <zip-berisi-tepat-YukiSurf.exe> <YukiSurf.exe> dist/YukiSurf.ps1
+```
+
+CI membuat `YukiSurf.ps1` dari exe hasil build CI, mengujinya dengan
+`-VerifyOnly` + `-SelfTest` di Windows, dan pada tag mengunggahnya
+ke rilis (total 8 aset). Jalan PowerShell 1.1.1 di perangkat pemilik
+masih pending.
 
 ## Membangun dari sumber
 

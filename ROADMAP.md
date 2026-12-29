@@ -434,8 +434,9 @@ yang sudah terbukti di laptop pemilik.
       Windows; pilihan akhir tetap pengguna, aturan
       Windows 11) + "Periksa lagi", semua tercatat di log
 - [x] CI mengompilasi installer tiap push; push tag
-      mengunggah Setup + SHA-256 ke rilis tag (6 aset
-      total bersama exe/zip + SHA-256 manual)
+      mengunggah Setup + SHA-256 dan YukiSurf.ps1 +
+      SHA-256 ke rilis tag (8 aset total bersama
+      exe/zip + SHA-256 manual)
 - [ ] Konfirmasi laptop pemilik (sekali jalan):
       1. Pasang Setup: tanpa admin, masuk
          `%LOCALAPPDATA%\Programs\YukiSurf`, shortcut
@@ -479,6 +480,34 @@ afiliasi).
       log diblokir menunjukkan baris popup xN; tautan
       target=_blank dan login OAuth tetap jalan;
       buka Shopee sendiri tetap jalan
+
+### YukiSurf.ps1 offline — launcher 1.1.1 (bahan agen lain)
+
+Satu berkas PowerShell offline, exe tertanam base64, untuk pasang
+pertama/repair/laptop baru; sesudah itu update hanya dari dalam
+YukiSurf (updater dua klik), script lama tidak menurunkan versi.
+
+- [x] Template sumber `tools/yukisurf_ps1_template.ps1`
+      (launcher 1.1.0 dari agen lain diaudit Shota; lubang
+      downgrade `-Upgrade` saat penanda sama/tidak dikenal
+      diperbaiki di 1.1.1) + generator
+      `tools/make_offline_ps1.py`; jangan edit .ps1 hasil
+      generate/payload manual. Regenerate:
+      `python3 tools/make_offline_ps1.py <versi> <zip-berisi-tepat-YukiSurf.exe> <YukiSurf.exe> dist/YukiSurf.ps1`
+- [x] Perilaku bawaan pasang sekali lalu jalankan yang ada;
+      mode `-VerifyOnly`/`-SelfTest`/`-Info`/`-InstallOnly`/
+      `-Repair`/`-Upgrade`/`-RestoreBackup`/shortcut/
+      `-Uninstall` (data dipertahankan kecuali `-RemoveData`
+      + konfirmasi), cadangan + rollback, kode keluar jelas
+- [x] CI membuat YukiSurf.ps1 dari exe build CI, uji
+      `-VerifyOnly` + `-SelfTest` di Windows, upload artifact,
+      dan pada tag upload ps1 + SHA-256 bersama Setup
+      (total 8 aset)
+- [x] Screenshot pemilik 2026-12-30: 6.1 terpasang, sudah
+      versi terbaru, log pembaruan bersih
+- [ ] Jalan PowerShell 1.1.1 di perangkat pemilik:
+      `-VerifyOnly`, `-SelfTest`, jalan biasa tanpa menimpa
+      exe terpasang
 
 ## Tertunda / belum dijadwalkan
 

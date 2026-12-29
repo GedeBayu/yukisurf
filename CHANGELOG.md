@@ -1,5 +1,38 @@
 # Changelog YukiSurf
 
+## Belum dirilis — YukiSurf.ps1 offline launcher 1.1.1
+
+Bahan agar agen lain bisa ikut mengerjakan, diterapkan ke repo
+(publish menyusul): satu berkas PowerShell offline dengan
+`YukiSurf.exe` tertanam (zip base64, SHA-256 payload + exe
+diverifikasi) untuk pasang pertama/repair/laptop baru.
+
+- Sumber launcher `tools/yukisurf_ps1_template.ps1` +
+  generator `tools/make_offline_ps1.py`; jangan edit
+  `YukiSurf.ps1` hasil generate atau payload manual.
+  Regenerate: `python3 tools/make_offline_ps1.py <versi> <zip-berisi-tepat-YukiSurf.exe> <YukiSurf.exe> dist/YukiSurf.ps1`.
+- Launcher 1.1.0 dari agen lain (payload byte-identik,
+  terverifikasi; instalasi atomik + cadangan + rollback, kunci
+  antar-proses, pengutipan argumen Windows benar, mode
+  `-VerifyOnly`/`-Info`/`-SelfTest`/`-InstallOnly`/`-Upgrade`/
+  `-Repair`/`-RestoreBackup`/shortcut/`-Uninstall` data
+  dipertahankan kecuali `-RemoveData` + konfirmasi, kode keluar
+  jelas) diaudit Shota menjadi 1.1.1: lubang downgrade
+  `-Upgrade` ditutup — penanda tidak mengikuti update dua klik,
+  jadi penanda sama/tidak dikenal kini ditolak (exit 4) agar exe
+  hasil updater yang lebih baru tidak ditimpa script lama.
+- Perilaku bawaan: pasang sekali ke
+  `%LOCALAPPDATA%\Programs\YukiSurf`, lalu jalankan exe terpasang
+  apa adanya. Sesudah pasang pertama update hanya dari dalam
+  YukiSurf (updater dua klik).
+- CI membuat `YukiSurf.ps1` dari exe build CI, menguji
+  `-VerifyOnly` + `-SelfTest` di Windows, upload artifact, dan
+  pada tag mengunggah ps1 + SHA-256 bersama Setup (total 8 aset
+  bersama exe/zip manual).
+- Screenshot pemilik 2026-12-30: 6.1 terpasang dan sudah versi
+  terbaru, log pembaruan bersih. Jalan PowerShell 1.1.1 di
+  perangkat pemilik masih pending.
+
 ## v0.1.0-milestone.6.1 — Pemblokir popup/popunder
 
 Screenshot pemilik 2026-12-29: saat menonton YouTube
@@ -81,9 +114,10 @@ diadaptasi untuk browser.
   Semua hasil tercatat di log diagnostik.
 - CI: installer dikompilasi tiap push sebagai verifikasi
   skrip; push tag `v*` mengunggah
-  `YukiSurf-Setup-v<versi>.exe` + `.sha256` ke rilis tag
-  (menunggu rilis manual muncul, `--clobber`), total
-  6 aset bersama exe/zip + SHA-256.
+  `YukiSurf-Setup-v<versi>.exe` + `.sha256` dan
+  `YukiSurf.ps1` + `.sha256` ke rilis tag (menunggu rilis
+  manual muncul, `--clobber`), total 8 aset bersama
+  exe/zip + SHA-256.
 - Setelah tes instal/default/uninstall di laptop
   pemilik lolos (checklist di ROADMAP), v0.1.0 dikunci
   sebagai rilis penuh.

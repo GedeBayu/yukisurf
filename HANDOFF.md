@@ -675,7 +675,7 @@ Disetujui pemilik 2026-12-29 setelah 5.2.1 disetujui
   SHA-256 dan `YukiSurf.ps1` + SHA-256 ke rilis tag
   (tunggu rilis manual maks 10 menit, `--clobber`,
   permissions contents: write) — total 8 aset. Versi
-  non-tag bawaan skrip CI `0.1.2`;
+  non-tag bawaan skrip CI `0.1.3`;
   naikkan bersama CURRENT_VERSION.
 - Terkonfirmasi di laptop pemilik 2026-12-30 (tes satu
   jalan 6 langkah semua lolos): Setup 6.1 terpasang, data
@@ -699,7 +699,8 @@ clippy (termasuk target Windows) + tes, cross-compile
 Linux, kemas zip + exe lepas, masing-masing `.sha256`, rilis
 per milestone di GitHub (prerelease untuk milestone; v0.1.0
 rilis penuh terbit 2026-12-30; v0.1.1 terbit 2026-12-31;
-v0.1.2 disiapkan 2026-12-31 belum terbit), CI Windows
+v0.1.2 terbit 2026-12-31; v0.1.3 disiapkan belum terbit),
+CI Windows
 sebagai verifikasi
 dan pengompilasi/pengunggah installer Setup + SHA-256 serta
 pembuat/penguji/pengunggah `YukiSurf.ps1` + SHA-256 pada tag
@@ -859,7 +860,35 @@ kucing-kucingan, dinding bisa kembali. Tes live ignorable
 `live_scriptlet_resources` kini menegaskan scriptlet kunci
 YouTube; jangan bundel daftar/sumber unduhan ke repo.
 
-## v0.1.2 — Timing injeksi scriptlet (2026-12-31; belum terbit)
+## v0.1.3 — scriptletGlobals (2026-12-31; belum terbit)
+
+Bukti pemilik v0.1.2: perisai 14 scriptlet diterapkan, 55
+diblokir, dinding tetap kena sesi login; cookie pihak
+ketiga dimatikan tidak membantu; tab privat tanpa login
+jalan. Akar terbukti di `wrap_scriptlet_script`
+(src/scriptlets.rs): `scriptletGlobals` tidak didefinisikan
+penyuntik. Scriptlet uBO mengharapkannya (bcSecret/
+warOrigin/logLevel); pemanggil pertama safeSelf() melempar
+ReferenceError dan invokasi pertama mati diam-diam — di
+YouTube json-prune utama playerResponse.adPlacements
+(Node VM 2026-12-31: 36 invokasi, pertama gagal, sisanya
+jalan karena safeSelf.safe ter-cache); prevent-xhr mati
+membaca warOrigin. Perbaikan: `var scriptletGlobals={};`
+sebelum script; objek kosong = tanpa logger/WAR seperti
+uBO logger tertutup. JANGAN hapus baris itu. Jujur:
+penandaan akun/server masih mungkin; `$replace` tidak
+didukung adblock-rust. Belum terbit/teruji perangkat.
+Tombol Hapus data situs ini (panel perisai, v0.1.3):
+`cookie_domains_to_clear` host+induk terdekat (akhiran
+co.id/co.uk/com.au dsb. tidak pernah induk),
+`clear_site_action` konfirmasi dua langkah (privat
+Blocked), TabView::clear_site_data enumerasi GetCookies
+per domain + DeleteCookie (DeleteCookies* mewajibkan nama)
++ local/sessionStorage origin aktif, SiteDataCleared ->
+log jumlah/gagal + reload otomatis; host privat tidak
+dilog. Jangan ganti jadi DeleteAllCookies.
+
+## v0.1.2 — Timing injeksi scriptlet (terbit 2026-12-31)
 
 Umpan balik pemilik di v0.1.1: auto-scroll Shorts jalan
 lancar tanpa kendala (terverifikasi 2026-12-31), dinding
@@ -905,5 +934,5 @@ registrasi host baru untuk dokumen itu tetap asinkron
 (tidak ada deferral NavigationStarting; jaminan
 ExecuteScript di NavigationCompleted bisa terlambat).
 Enforcement akun/IP server-side YouTube bisa tetap kena.
-Deteksi kucing-kucingan. Belum terbit, belum teruji di
-perangkat; jangan klaim dinding sembuh.
+Deteksi kucing-kucingan. Terbit 2026-12-31; teruji:
+perisai 14 scriptlet, dinding tetap kena sesi login.

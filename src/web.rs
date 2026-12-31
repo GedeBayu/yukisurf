@@ -217,6 +217,14 @@ pub enum WebEvent {
         id: u64,
         error: Option<String>,
     },
+    /// Hasil "Hapus data situs ini" (v0.1.3): cookie host +
+    /// domain induk terdekat dihapus satu per satu.
+    SiteDataCleared {
+        id: u64,
+        host: String,
+        deleted: usize,
+        error: Option<String>,
+    },
     Log(String),
 }
 
@@ -226,6 +234,64 @@ pub type EventTx = Sender<WebEvent>;
 fn emit(tx: &EventTx, ctx: &egui::Context, event: WebEvent) {
     let _ = tx.send(event);
     ctx.request_repaint();
+}
+
+/// Domain cookie yang dibersihkan tombol "Hapus data situs
+/// ini": host itu sendiri + domain induk terdekat (cookie
+/// login YouTube hidup di .youtube.com, bukan hanya
+/// www.youtube.com). Induk hanya bila sisa label masih
+/// domain registrable sederhana; akhiran dua label umum
+/// (co.id, co.uk, com.au, ...) tidak pernah dibersihkan
+/// sebagai induk agar situs lain tidak ikut terhapus.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn cookie_domains_to_clear(host: &str) -> Vec<String> {
+    let host = host.trim().trim_end_matches('.').to_lowercase();
+    if host.is_empty() || !host.contains('.') {
+        return if host.is_empty() {
+            Vec::new()
+        } else {
+            vec![host]
+        };
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let mut out = vec![host.clone()];
+    const TWO_LABEL_SUFFIXES: &[&str] = &[
+        "co.id", "or.id", "ac.id", "sch.id", "go.id", "co.uk", "org.uk", "com.au", "net.au",
+        "co.jp", "com.br", "co.kr", "com.sg", "com.my",
+    ];
+    let min_labels = if TWO_LABEL_SUFFIXES
+        .iter()
+        .any(|s| host == *s || host.ends_with(&format!(".{s}")))
+    {
+        3
+    } else {
+        2
+    };
+    if labels.len() > min_labels {
+        out.push(labels[1..].join("."));
+    }
+    out
+}
+
+/// Keputusan konfirmasi dua langkah hapus data situs:
+/// klik pertama mengarm host yang sama, klik kedua pada
+/// host yang sama mengeksekusi; host beda/private tidak
+/// pernah mengeksekusi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClearSiteAction {
+    Arm,
+    Execute,
+    Blocked,
+}
+
+pub fn clear_site_action(armed_host: Option<&str>, host: &str, private: bool) -> ClearSiteAction {
+    if private || host.is_empty() {
+        ClearSiteAction::Blocked
+    } else if armed_host == Some(host) {
+        ClearSiteAction::Execute
+    } else {
+        ClearSiteAction::Arm
+    }
 }
 
 /// Buka URL di browser bawaan sistem (untuk halaman unduh runtime).
@@ -328,6 +394,11 @@ impl TabView {
     }
     pub fn reload(&self) {
         self.inner.reload()
+    }
+    /// Hapus cookie situs ini + storage lokal origin aktif
+    /// (v0.1.3). Hasil datang sebagai SiteDataCleared.
+    pub fn clear_site_data(&self, host: &str, tx: &EventTx, ctx: &egui::Context) {
+        self.inner.clear_site_data(host, tx, ctx)
     }
     pub fn stop(&self) {
         self.inner.stop()
@@ -496,6 +567,15 @@ mod imp {
         pub fn back(&self) {}
         pub fn forward(&self) {}
         pub fn reload(&self) {}
+        pub fn clear_site_data(&self, host: &str, tx: &EventTx, ctx: &egui::Context) {
+            let _ = tx.send(WebEvent::SiteDataCleared {
+                id: 0,
+                host: host.to_string(),
+                deleted: 0,
+                error: Some("hapus data situs hanya tersedia di Windows".to_string()),
+            });
+            ctx.request_repaint();
+        }
         pub fn stop(&self) {}
         pub fn set_bounds(&self, _x: i32, _y: i32, _w: i32, _h: i32) {}
         pub fn set_visible(&self, _visible: bool) {}
@@ -566,7 +646,7 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashSet;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -1026,6 +1106,143 @@ mod imp {
         pub fn reload(&self) {
             unsafe {
                 let _ = self.webview.Reload();
+            }
+        }
+        /// Hapus cookie host + domain induk terdekat satu per
+        /// satu (nama cookie wajib untuk DeleteCookies*, jadi
+        /// enumerasi GetCookies per domain lalu DeleteCookie;
+        /// situs lain tidak disentuh) + storage lokal origin
+        /// aktif. Hasil SiteDataCleared, gagal tidak diam-diam.
+        pub fn clear_site_data(&self, host: &str, tx: &EventTx, ctx: &egui::Context) {
+            let id = self.id;
+            let host_owned = host.to_string();
+            let fail = |tx: &EventTx, ctx: &egui::Context, msg: String| {
+                emit(
+                    tx,
+                    ctx,
+                    WebEvent::SiteDataCleared {
+                        id,
+                        host: host_owned.clone(),
+                        deleted: 0,
+                        error: Some(msg),
+                    },
+                );
+            };
+            let manager = unsafe {
+                let profile = match self
+                    .webview
+                    .cast::<ICoreWebView2_13>()
+                    .and_then(|w| w.Profile())
+                {
+                    Ok(p) => p,
+                    Err(e) => {
+                        fail(tx, ctx, err_text("mengambil profil WebView2", e));
+                        return;
+                    }
+                };
+                match profile
+                    .cast::<ICoreWebView2Profile5>()
+                    .and_then(|p| p.CookieManager())
+                {
+                    Ok(m) => m,
+                    Err(e) => {
+                        fail(
+                            tx,
+                            ctx,
+                            err_text("cookie manager tidak didukung runtime ini", e),
+                        );
+                        return;
+                    }
+                }
+            };
+            // Storage lokal origin aktif (best effort; cookie
+            // adalah jalur utama logout).
+            execute_script(
+                &self.webview,
+                "try{localStorage.clear()}catch(e){}try{sessionStorage.clear()}catch(e){}",
+            );
+            let domains = super::cookie_domains_to_clear(host);
+            if domains.is_empty() {
+                fail(tx, ctx, "host situs kosong".to_string());
+                return;
+            }
+            let pending = Rc::new(Cell::new(domains.len()));
+            let deleted = Rc::new(Cell::new(0usize));
+            let errors: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+            for domain in domains {
+                let (pending_h, deleted_h, errors_h) =
+                    (pending.clone(), deleted.clone(), errors.clone());
+                let (tx2, ctx2, host2, manager2) =
+                    (tx.clone(), ctx.clone(), host_owned.clone(), manager.clone());
+                let handler = GetCookiesCompletedHandler::create(Box::new(
+                    move |error_code, list: Option<ICoreWebView2CookieList>| {
+                        if error_code.is_err() {
+                            errors_h
+                                .borrow_mut()
+                                .push(format!("GetCookies gagal: {error_code:?}"));
+                        } else if let Some(list) = list {
+                            unsafe {
+                                let mut count = 0u32;
+                                if list.Count(&mut count).is_ok() {
+                                    for i in 0..count {
+                                        match list.GetValueAtIndex(i) {
+                                            Ok(cookie) => {
+                                                if manager2.DeleteCookie(&cookie).is_ok() {
+                                                    deleted_h.set(deleted_h.get() + 1);
+                                                } else {
+                                                    errors_h
+                                                        .borrow_mut()
+                                                        .push("DeleteCookie gagal".to_string());
+                                                }
+                                            }
+                                            Err(e) => errors_h
+                                                .borrow_mut()
+                                                .push(err_text("membaca cookie", e)),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        pending_h.set(pending_h.get().saturating_sub(1));
+                        if pending_h.get() == 0 {
+                            let errs = errors_h.borrow();
+                            emit(
+                                &tx2,
+                                &ctx2,
+                                WebEvent::SiteDataCleared {
+                                    id,
+                                    host: host2.clone(),
+                                    deleted: deleted_h.get(),
+                                    error: if errs.is_empty() {
+                                        None
+                                    } else {
+                                        Some(errs.join("; "))
+                                    },
+                                },
+                            );
+                        }
+                        Ok(())
+                    },
+                ));
+                let uri = wide(&format!("https://{domain}/"));
+                if let Err(e) = unsafe { manager.GetCookies(PCWSTR(uri.as_ptr()), &handler) } {
+                    errors
+                        .borrow_mut()
+                        .push(err_text("meminta daftar cookie", e));
+                    pending.set(pending.get().saturating_sub(1));
+                    if pending.get() == 0 {
+                        emit(
+                            tx,
+                            ctx,
+                            WebEvent::SiteDataCleared {
+                                id,
+                                host: host_owned.clone(),
+                                deleted: deleted.get(),
+                                error: Some(errors.borrow().join("; ")),
+                            },
+                        );
+                    }
+                }
             }
         }
         pub fn stop(&self) {
@@ -3365,4 +3582,59 @@ mod imp {
   }catch(err){}
 })();
 "#;
+}
+
+#[cfg(test)]
+mod clear_site_tests {
+    use super::{clear_site_action, cookie_domains_to_clear, ClearSiteAction};
+
+    #[test]
+    fn cookie_domains_host_plus_parent() {
+        assert_eq!(
+            cookie_domains_to_clear("www.youtube.com"),
+            vec!["www.youtube.com", "youtube.com"]
+        );
+        assert_eq!(
+            cookie_domains_to_clear("music.youtube.com"),
+            vec!["music.youtube.com", "youtube.com"]
+        );
+        assert_eq!(cookie_domains_to_clear("youtube.com"), vec!["youtube.com"]);
+        assert_eq!(
+            cookie_domains_to_clear("WWW.YouTube.COM."),
+            vec!["www.youtube.com", "youtube.com"]
+        );
+        // Akhiran dua label: co.id tidak pernah jadi induk.
+        assert_eq!(
+            cookie_domains_to_clear("www.example.co.id"),
+            vec!["www.example.co.id", "example.co.id"]
+        );
+        assert_eq!(
+            cookie_domains_to_clear("example.co.id"),
+            vec!["example.co.id"]
+        );
+        assert!(cookie_domains_to_clear("").is_empty());
+        assert_eq!(cookie_domains_to_clear("localhost"), vec!["localhost"]);
+    }
+
+    #[test]
+    fn clear_site_two_step_confirmation() {
+        assert_eq!(
+            clear_site_action(None, "www.youtube.com", false),
+            ClearSiteAction::Arm
+        );
+        assert_eq!(
+            clear_site_action(Some("www.youtube.com"), "www.youtube.com", false),
+            ClearSiteAction::Execute
+        );
+        // Host berubah sejak arm: arm ulang, tidak eksekusi.
+        assert_eq!(
+            clear_site_action(Some("www.youtube.com"), "example.com", false),
+            ClearSiteAction::Arm
+        );
+        assert_eq!(
+            clear_site_action(Some("www.youtube.com"), "www.youtube.com", true),
+            ClearSiteAction::Blocked
+        );
+        assert_eq!(clear_site_action(None, "", false), ClearSiteAction::Blocked);
+    }
 }

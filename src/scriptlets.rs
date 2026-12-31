@@ -248,6 +248,17 @@ pub fn parse_ubo_scriptlets(files: &[(String, String)]) -> ParsedScriptlets {
 /// scriptlet yang sudah jalan sejak dokumen dibuat (marker
 /// sama = lewati). SPA pindah host (youtube -> music.youtube)
 /// marker beda, jadi scriptlet host baru tetap disuntik.
+///
+/// `scriptletGlobals` WAJIB didefinisikan di sini: scriptlet uBO
+/// mengharapkannya dari penyuntik (uBO mengisinya dengan bcSecret/
+/// warOrigin/logLevel). Tanpa itu, pemanggil pertama `safeSelf()`
+/// melempar ReferenceError dan invokasi pertamanya mati — di
+/// YouTube itu json-prune utama `playerResponse.adPlacements...`
+/// (terbukti di Node VM 2026-12-31: 36 invokasi, yang pertama
+/// gagal, sisanya jalan karena safeSelf.safe sudah ter-cache;
+/// prevent-xhr juga mati membaca warOrigin). Objek kosong cukup:
+/// bcSecret/warOrigin undefined = jalur tanpa logger/WAR, persis
+/// perilaku uBO saat logger tertutup.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn wrap_scriptlet_script(host: &str, script: &str) -> String {
     let host_json = serde_json::to_string(host).unwrap_or_else(|_| "\"\"".to_string());
@@ -256,6 +267,7 @@ pub fn wrap_scriptlet_script(host: &str, script: &str) -> String {
          if(loc!==h&&!loc.endsWith('.'+h))return;\
          if(window.__yukisurfScriptlets===h)return;\
          window.__yukisurfScriptlets=h;}}catch(e){{return;}}\
+         var scriptletGlobals={{}};\
          {script}\n}})();"
     )
 }
@@ -978,6 +990,12 @@ function setConstant(chain = '', value = '') {
         assert!(wrapped.contains("window.__yukisurfScriptlets=h;"));
         assert!(wrapped.contains("loc.endsWith('.'+h)"));
         assert!(wrapped.contains("jsonPrune('adPlacements');"));
+        // scriptletGlobals harus terdefinisi SEBELUM script
+        // terakit: safeSelf/prevent-xhr uBO membacanya, tanpa itu
+        // invokasi pertama (json-prune utama YouTube) mati.
+        let globals_pos = wrapped.find("var scriptletGlobals={};").unwrap();
+        let script_pos = wrapped.find("jsonPrune('adPlacements');").unwrap();
+        assert!(globals_pos < script_pos);
     }
 
     #[test]

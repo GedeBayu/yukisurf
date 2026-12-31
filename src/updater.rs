@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 /// (lihat docs/RELEASING.md). Hanya tampil di bagian Pembaruan pada
 /// Pengaturan — pengecualian aturan tanpa-nomor-versi Yukino Glass,
 /// sama seperti FerraTune.
-pub const CURRENT_VERSION: &str = "0.1.2";
+pub const CURRENT_VERSION: &str = "0.1.3";
 
 const RELEASES_API: &str = "https://api.github.com/repos/GedeBayu/yukisurf/releases?per_page=10";
 const RELEASES_ATOM: &str = "https://github.com/GedeBayu/yukisurf/releases.atom";
@@ -585,6 +585,12 @@ mod tests {
         // ke pengguna 0.1.1.
         assert_eq!(
             compare_versions("0.1.2", "0.1.1"),
+            std::cmp::Ordering::Greater
+        );
+        // v0.1.3 (scriptletGlobals) harus ditawarkan ke
+        // pengguna 0.1.2.
+        assert_eq!(
+            compare_versions("0.1.3", "0.1.2"),
             std::cmp::Ordering::Greater
         );
         assert_eq!(

@@ -461,7 +461,7 @@ yang sudah terbukti di laptop pemilik.
          data kembali; (opsional) uninstall pilih Yes =
          data terhapus
 - [x] Kunci v0.1.0 rilis penuh setelah tes di atas lolos
-      (terkunci 2026-12-30; publish menyusul, belum terbit)
+      (terkunci + terbit 2026-12-30)
 
 ### Milestone 6.1 — Pemblokir popup/popunder (selesai; popup terkonfirmasi)
 
@@ -515,7 +515,7 @@ YukiSurf (updater dua klik), script lama tidak menurunkan versi.
       `-VerifyOnly`, `-SelfTest`, jalan biasa tanpa menimpa
       exe terpasang
 
-### v0.1.0 — Rilis penuh terkunci (2026-12-30; publish menyusul)
+### v0.1.0 — Rilis penuh (terbit 2026-12-30)
 
 - [x] Tes gerbang satu jalan 6 langkah lolos di laptop
       pemilik: Setup, data utuh, browser default + link
@@ -524,9 +524,43 @@ YukiSurf (updater dua klik), script lama tidak menurunkan versi.
 - [x] Versi dikunci 0.1.0 (updater/Cargo/installer/CI
       fallback), isi sama 6.1 tanpa perubahan fitur,
       urutan versi 0.1.0 > milestone.6.1 teruji
-- [ ] Publish GitHub rilis penuh v0.1.0 (bukan prerelease),
-      8 aset: Setup, zip, exe, YukiSurf.ps1, masing-masing
-      .sha256; Setup + ps1 diunggah CI tag
+- [x] Publish GitHub rilis penuh v0.1.0 (bukan prerelease,
+      Latest), 8 aset: Setup, zip, exe, YukiSurf.ps1,
+      masing-masing .sha256; Setup + ps1 diunggah CI tag
+- [ ] Konfirmasi pemilik update dua klik 6.1 -> 0.1.0
+
+- [ ] Dinding anti-adblock YouTube di perangkat pemilik
+      setelah v0.1.1 (perisai menyebut scriptlet cocok > 0 di
+      www.youtube.com/watch; dinding bisa kembali —
+      kucing-kucingan)
+
+### v0.1.1 — Auto-scroll Shorts + anti-adblock YouTube (disiapkan 2026-12-31; belum terbit)
+
+Diminta pemilik 2026-12-31 ("langsung bangun saja") + dinding
+"Pemblokir iklan" YouTube di hari yang sama dengan perisai
+"scriptlet tidak ada yang cocok" padahal 13 daftar + 273 sumber
+daya aktif segar.
+
+- [x] Auto-scroll Shorts on/off persisten bawaan mati:
+      tombol Shorts toolbar (sembunyi < 900px) + Pengaturan >
+      Umum, berlaku langsung; hanya youtube/www/m
+      /shorts/<id> tab aktif tidak beku; sekali per video
+      (ended/dekat akhir/loop), tidak saat jeda/mengetik/latar;
+      JS idempotent, logika murni teruji, advance rutin tidak
+      dilog, URL privat tidak masuk log
+- [x] Diagnosis anti-adblock: reproduksi resmi 2026-12-31
+      memberi 14 scriptlet cocok www.youtube.com/watch;
+      celah nyata = timing injeksi/tab basi, validasi sumber
+      uBO longgar, unduhan tanpa coba-ulang
+- [x] Jaminan injeksi scriptlet + penanda per host, terapkan
+      ulang ke tab terbuka setelah mesin siap/diupdate,
+      validasi scriptlet kunci, unduhan coba 3 kali, perisai/
+      log menyebut sumber mati/gagal/basi
+- [x] Versi 0.1.1 semua permukaan + urutan versi teruji
+- [ ] Publish rilis penuh v0.1.1, 8 aset (Setup + ps1 CI tag)
+- [ ] Uji perangkat: Shorts selesai pindah sekali, jeda tidak
+      pindah, toggle langsung berlaku; perisai YouTube
+      scriptlet cocok, dinding hilang/kembali dicatat jujur
 
 ## Tertunda / belum dijadwalkan
 

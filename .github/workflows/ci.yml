@@ -48,7 +48,7 @@ jobs:
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $version = $env:GITHUB_REF_NAME.TrimStart("v")
           } else {
-            $version = "0.1.1"
+            $version = "0.1.2"
           }
           $exe = Join-Path $env:GITHUB_WORKSPACE "target\release\yukisurf.exe"
           & $iscc "/DMyAppVersion=$version" "/DMyAppExe=$exe" installer\YukiSurf.iss
@@ -79,7 +79,7 @@ jobs:
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $version = $env:GITHUB_REF_NAME.TrimStart("v")
           } else {
-            $version = "0.1.1"
+            $version = "0.1.2"
           }
           $staging = Join-Path $env:RUNNER_TEMP "yukisurf-ps1"
           New-Item -ItemType Directory -Path $staging -Force | Out-Null

@@ -10,6 +10,10 @@ mod default_browser;
 mod freeze;
 mod instance;
 mod scriptlets;
+// Logika murni Shorts dicerminkan JS di halaman; di Rust hanya
+// diuji unit, jadi dead_code diizinkan untuk modul ini.
+#[allow(dead_code)]
+mod shorts;
 mod store;
 mod theme;
 mod toolbar;

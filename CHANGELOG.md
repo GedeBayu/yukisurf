@@ -1,6 +1,74 @@
 # Changelog YukiSurf
 
-## v0.1.0 — Rilis penuh terkunci (2026-12-30; publish menyusul)
+## v0.1.1 — Auto-scroll Shorts + anti-adblock YouTube (2026-12-31; belum terbit)
+
+Permintaan pemilik 2026-12-31: auto-scroll YouTube Shorts bisa
+on/off, langsung dibangun; di hari yang sama YouTube menampilkan
+dinding "Pemblokir iklan melanggar Persyaratan Layanan YouTube"
+dan panel perisai di www.youtube.com/watch berkata scriptlet
+"tidak ada yang cocok", padahal Pengaturan > Adblock menunjukkan
+13 daftar aktif segar, scriptlet 273 sumber daya (uBO 154, Brave
+71, redirect 50), pembaruan terakhir hari itu juga.
+
+Diagnosis terbukti: reproduksi lokal dengan unduhan resmi
+2026-12-31 (13 daftar + scriptlet uBO/Brave) menghasilkan 14
+scriptlet cocok untuk www.youtube.com/watch dan rakitan JS lolos
+`node --check` + jalan di Node — mesin, daftar, izin trusted, dan
+pencocokan host sehat. Celah nyata di kode: (1) tab yang navigasi
+sebelum mesin siap / sebelum registrasi document-created selesai
+tidak pernah menerima scriptlet dan nama perisai tidak
+disegarkan; (2) jaminan injeksi saat navigasi selesai/SPA hanya
+CSS/prosedural, bukan scriptlet; (3) validasi sumber daya uBO
+terlalu longgar (salinan tanpa scriptlet kunci/dependensi induk
+diterima diam-diam); (4) unduhan sumber tanpa coba-ulang, satu
+kegagalan jaringan sesaat menggagalkan pembaruan scriptlet.
+Jalur update sendiri sudah memaksa semua sumber (13 daftar +
+scriptlet uBO + Brave + redirect) pada tombol manual maupun
+auto-update 24 jam. Dugaan yang belum terbukti di perangkat:
+celah mana persisnya yang mengenai tab pemilik hari itu.
+
+Perbaikan:
+
+- Jaminan injeksi scriptlet di setiap navigasi selesai/SPA
+  dengan penanda `window.__yukisurfScriptlets` per host (tidak
+  dobel, host berubah tetap terinjeksi); setelah mesin
+  terpasang/diupdate, semua tab terbuka tidak beku menerima
+  cosmetic + scriptlet dan nama perisai disegarkan. Scriptlet
+  lama host yang sama di halaman tidak diganti di tempat —
+  muat ulang halaman setelah update daftar bila perlu.
+- Validasi sumber daya uBO mewajibkan scriptlet kunci
+  (json-prune, set-constant, safe-self, arglist-parser,
+  jsonpath, trusted-edit-inbound-object,
+  json-prune-fetch-response, trusted-replace-xhr-response);
+  salinan tidak lengkap ditolak dengan nama yang hilang dan
+  diunduh ulang. Unduhan daftar/sumber dicoba 3 kali.
+- Panel perisai + log menyebut sumber uBO/scriptlet/redirect
+  yang mati/gagal/basi beserta langkah pemulihan; log khusus
+  bila YouTube tanpa scriptlet cocok.
+- Auto-scroll YouTube Shorts: toggle persisten
+  `auto_scroll_shorts` bawaan MATI (config lama terbaca),
+  tombol **Shorts** di toolbar (sembunyi di jendela < 900px) +
+  checkbox Pengaturan > Umum, berlaku langsung tanpa reload.
+  Hanya youtube.com/www/m `/shorts/<id>`, tab aktif tidak beku;
+  selesai (ended/dekat akhir/loop terdeteksi) pindah sekali per
+  video lewat tombol next, fallback ArrowDown + scroll; tidak
+  saat dijeda, mengetik, tab latar, atau toggle mati. Advance
+  rutin tidak dilog; toggle + kegagalan injeksi dilog; URL tab
+  privat tidak masuk log.
+- Versi 0.1.1 di updater/Cargo/installer/CI fallback, urutan
+  0.1.1 > 0.1.0 teruji.
+
+Batas jujur: deteksi YouTube kucing-kucingan — dinding bisa
+kembali walau scriptlet cocok; auto-scroll bergantung struktur
+halaman Shorts; keduanya belum teruji di perangkat pemilik.
+Belum terbit; rilis penuh (bukan prerelease) 8 aset menyusul,
+Setup + ps1 dari CI tag. Tertunda lama tetap: CNAME
+uncloaking ditunda; isolasi privat, Mode Beku CPU/RAM + mini
+player + pemicu AutoCAD/Revit, ukur ulang 10 lagu, kategori
+unduhan lain/Nanti/Batal, jalan PowerShell launcher, dan
+konfirmasi update dua klik 6.1 -> 0.1.0 belum terbukti.
+
+## v0.1.0 — Rilis penuh (2026-12-30)
 
 Isi sama persis dengan milestone 6.1, tanpa perubahan fitur;
 nomor versi dikunci jadi rilis penuh setelah gerbang tes lolos

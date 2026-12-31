@@ -241,6 +241,25 @@ pub fn parse_ubo_scriptlets(files: &[(String, String)]) -> ParsedScriptlets {
     }
 }
 
+/// Bungkus script scriptlet terakit dengan cek host + marker
+/// per host (v0.1.1): script untuk satu situs tidak pernah
+/// berjalan di situs lain, dan injeksi jaminan lewat
+/// ExecuteScript sesudah navigasi selesai tidak menggandakan
+/// scriptlet yang sudah jalan sejak dokumen dibuat (marker
+/// sama = lewati). SPA pindah host (youtube -> music.youtube)
+/// marker beda, jadi scriptlet host baru tetap disuntik.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn wrap_scriptlet_script(host: &str, script: &str) -> String {
+    let host_json = serde_json::to_string(host).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "(function(){{try{{var h={host_json};var loc=location.hostname.toLowerCase();\
+         if(loc!==h&&!loc.endsWith('.'+h))return;\
+         if(window.__yukisurfScriptlets===h)return;\
+         window.__yukisurfScriptlets=h;}}catch(e){{return;}}\
+         {script}\n}})();"
+    )
+}
+
 /// Parse `dist/resources.json` Brave (array Resource adblock-rust).
 pub fn parse_brave_resources(text: &str) -> Result<Vec<Resource>, String> {
     let resources: Vec<Resource> =
@@ -950,6 +969,15 @@ function setConstant(chain = '', value = '') {
         );
         assert_eq!(resolve_import("../jsonpath.js", "./x.js"), "../x.js");
         assert_eq!(local_file_name("../jsonpath.js"), "jsonpath.js");
+    }
+
+    #[test]
+    fn wrap_scriptlet_marker_per_host() {
+        let wrapped = wrap_scriptlet_script("www.youtube.com", "jsonPrune('adPlacements');");
+        assert!(wrapped.contains("window.__yukisurfScriptlets===h"));
+        assert!(wrapped.contains("window.__yukisurfScriptlets=h;"));
+        assert!(wrapped.contains("loc.endsWith('.'+h)"));
+        assert!(wrapped.contains("jsonPrune('adPlacements');"));
     }
 
     #[test]

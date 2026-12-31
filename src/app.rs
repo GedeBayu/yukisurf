@@ -33,6 +33,7 @@ use crate::freeze::{
     MediaKeyGuard, TabDecision, TabFreezeInput,
 };
 use crate::instance::{self, InstanceEvent};
+use crate::shorts::{auto_scroll_script, is_shorts_url};
 use crate::store::{
     user_downloads_dir, Config, CustomRule, Session, SessionTab, SitePermission, Store,
 };
@@ -384,6 +385,9 @@ struct Tab {
     /// penjaga navigasi domain ketiga berlaku 60 detik
     /// pertama sampai pengguna mengklik di dalam tab ini.
     popup_origin: Option<PopupOrigin>,
+    /// Kegagalan injeksi auto-scroll Shorts sudah dicatat
+    /// untuk tab ini (anti spam; reset saat injeksi berhasil).
+    shorts_error_logged: bool,
 }
 
 /// Asal-usul tab popup (6.1) untuk penjaga popunder.
@@ -432,6 +436,7 @@ impl Tab {
             media: None,
             media_error_logged: false,
             popup_origin: None,
+            shorts_error_logged: false,
         }
     }
 
@@ -1153,9 +1158,45 @@ impl YukiSurfApp {
                             // mesin pertama siap.
                             self.last_filter_schedule_check =
                                 Instant::now() - Duration::from_secs(61);
+                            // Sumber yang gagal/basi/mati disebut
+                            // namanya supaya bisa didiagnosis,
+                            // bukan diam-diam dianggap segar.
+                            let problems: Vec<String> = self
+                                .filter_statuses
+                                .iter()
+                                .filter(|st| {
+                                    matches!(st.state, ListState::Failed(_) | ListState::Stale(_))
+                                })
+                                .map(|st| {
+                                    LISTS
+                                        .iter()
+                                        .chain(SCRIPTLET_SOURCES.iter())
+                                        .find(|d| d.id == st.id)
+                                        .map(|d| d.name.to_string())
+                                        .unwrap_or_else(|| st.id.clone())
+                                })
+                                .collect();
+                            if !problems.is_empty() {
+                                self.log_line(format!(
+                                    "Sebagian sumber adblock gagal diperbarui / memakai salinan lama: {}. Periksa Pengaturan > Adblock lalu tekan Perbarui daftar filter lagi.",
+                                    problems.join(", ")
+                                ));
+                            }
                             self.adblock.set_engine(engine, fn_names, scriptlet_count);
+                            // Tab yang sudah navigasi sebelum mesin
+                            // siap (sesi dipulihkan) / sebelum
+                            // pembaruan: terapkan kosmetik +
+                            // scriptlet sekarang, jangan tunggu
+                            // muat ulang manual.
+                            for tab in &self.tabs {
+                                if !tab.frozen {
+                                    if let Some(view) = tab.view.as_ref() {
+                                        view.reapply_cosmetic(&self.tx, &self.ctx);
+                                    }
+                                }
+                            }
                             self.log_line(
-                                "Mesin adblock terpasang; muat ulang halaman yang                                  sudah terbuka agar perlindungan penuh berlaku."
+                                "Mesin adblock terpasang dan diterapkan ke tab terbuka; muat ulang halaman bila perlindungan penuh belum terasa (scriptlet lama di halaman tidak diganti di tempat)."
                                     .to_string(),
                             );
                         }
@@ -1246,6 +1287,10 @@ impl YukiSurfApp {
         tab.last_suspend_attempt = Some(Instant::now());
         tab.last_visible = false;
         let view = tab.view.as_ref().unwrap();
+        // Tab beku tidak boleh auto-scroll Shorts.
+        if is_shorts_url(&tab.url) {
+            view.set_shorts_auto_scroll(&auto_scroll_script(false), &self.tx, ctx);
+        }
         view.set_visible(false);
         let memory_result = view.set_memory_low(true);
         view.try_suspend(&self.tx, ctx);
@@ -1286,6 +1331,7 @@ impl YukiSurfApp {
             self.freeze_log_line(error);
         }
         self.freeze_log_line(format!("Tab \"{title}\" dibangunkan ({why})."));
+        self.apply_shorts_auto_scroll(index);
     }
 
     /// Terapkan keputusan bekukan/bangun ke semua tab sesuai
@@ -1599,6 +1645,45 @@ impl YukiSurfApp {
         if let Err(e) = self.store.save_config(&self.config) {
             self.log_line(format!("Gagal menyimpan pengaturan: {e}"));
         }
+    }
+
+    /// Terapkan flag auto-scroll Shorts ke satu tab (v0.1.1).
+    /// Hanya tab aktif yang tidak beku yang boleh menyala;
+    /// tab latar/beku selalu menerima flag mati. Script JS
+    /// sendiri menjaga host+path, jadi SPA keluar /shorts/
+    /// berhenti sendiri. Toggle langsung berlaku tanpa reload.
+    fn apply_shorts_auto_scroll(&self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        if !is_shorts_url(&tab.url) {
+            return;
+        }
+        let Some(view) = tab.view.as_ref() else {
+            return;
+        };
+        let enabled = self.config.auto_scroll_shorts && index == self.active && !tab.frozen;
+        view.set_shorts_auto_scroll(&auto_scroll_script(enabled), &self.tx, &self.ctx);
+    }
+
+    fn apply_shorts_auto_scroll_all(&self) {
+        for index in 0..self.tabs.len() {
+            self.apply_shorts_auto_scroll(index);
+        }
+    }
+
+    /// Toggle auto-scroll Shorts dari Pengaturan/toolbar:
+    /// persisten, tercatat, langsung berlaku di halaman
+    /// Shorts yang sedang terbuka.
+    fn set_auto_scroll_shorts(&mut self, enabled: bool) {
+        self.config.auto_scroll_shorts = enabled;
+        self.save_config();
+        self.log_line(if enabled {
+            "Auto-scroll YouTube Shorts dinyalakan: Short yang selesai otomatis pindah ke berikutnya (tab aktif saja, tidak saat dijeda).".to_string()
+        } else {
+            "Auto-scroll YouTube Shorts dimatikan.".to_string()
+        });
+        self.apply_shorts_auto_scroll_all();
     }
 
     fn save_bookmarks(&mut self) {
@@ -1970,6 +2055,7 @@ impl YukiSurfApp {
         // Tab yang ditinggalkan mulai menghitung tab tidur dari
         // sekarang; tab tujuan dibangunkan bila beku (klik =
         // bangun satu tab ini saja).
+        let previous_index = self.active;
         if self.active != index {
             if let Some(previous) = self.tabs.get_mut(self.active) {
                 previous.last_active_at = Instant::now();
@@ -2002,6 +2088,12 @@ impl YukiSurfApp {
                 }
             }
         }
+        // Auto-scroll Shorts hanya tab aktif: matikan di tab
+        // yang ditinggalkan, nyalakan di tab tujuan bila toggle on.
+        if previous_index != index {
+            self.apply_shorts_auto_scroll(previous_index);
+        }
+        self.apply_shorts_auto_scroll(index);
     }
 
     fn new_tab(&mut self, url: Option<String>) {
@@ -2477,6 +2569,9 @@ impl YukiSurfApp {
                         // (dedupe menjaga event dobel).
                         self.apply_zoom_for_tab(index);
                         self.record_history(index);
+                        // SPA masuk/antar Shorts: flag
+                        // auto-scroll diterapkan ke rute baru.
+                        self.apply_shorts_auto_scroll(index);
                     }
                     if is_active && !ctx.memory(|m| m.has_focus(self.address_id)) {
                         self.sync_address_text();
@@ -2581,6 +2676,9 @@ impl YukiSurfApp {
                     if success {
                         if let Some(index) = index_found {
                             self.record_history(index);
+                            // Dokumen baru: suntik auto-scroll
+                            // Shorts bila halaman Shorts.
+                            self.apply_shorts_auto_scroll(index);
                         }
                     } else if private {
                         self.log_line(format!(
@@ -3014,6 +3112,18 @@ impl YukiSurfApp {
                             names.len(),
                             names.join(", ")
                         ));
+                    } else if names.is_empty()
+                        && !private
+                        && (host == "youtube.com" || host.ends_with(".youtube.com"))
+                        && self.adblock.has_engine()
+                        && !self.filter_busy
+                    {
+                        // YouTube tanpa scriptlet cocok = gejala
+                        // dinding anti-adblock; catat penyebab
+                        // yang bisa diperiksa pengguna.
+                        self.log_line(format!(
+                            "Scriptlet adblock di {host}: tidak ada yang cocok. Periksa daftar uBlock (filters/quick-fixes) dan sumber scriptlet aktif di Pengaturan > Adblock, tekan Perbarui daftar filter, lalu muat ulang halaman."
+                        ));
                     }
                 }
                 WebEvent::AudioChanged { id, playing } => {
@@ -3096,6 +3206,27 @@ impl YukiSurfApp {
                         }
                     }
                     self.last_media_poll = Instant::now() - Duration::from_secs(3);
+                }
+                WebEvent::ShortsInjectResult { id, error } => {
+                    let mut failure: Option<bool> = None;
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        match &error {
+                            Some(_) if !tab.shorts_error_logged => {
+                                tab.shorts_error_logged = true;
+                                failure = Some(tab.private);
+                            }
+                            None => tab.shorts_error_logged = false,
+                            _ => {}
+                        }
+                    }
+                    if let (Some(private), Some(error)) = (failure, error) {
+                        // Tanpa URL/judul, apalagi tab privat.
+                        self.log_line(if private {
+                            format!("Auto-scroll Shorts di tab privat: {error}")
+                        } else {
+                            format!("Auto-scroll Shorts: {error}")
+                        });
+                    }
                 }
                 WebEvent::Log(message) => self.log_line(message),
             }
@@ -3372,7 +3503,11 @@ impl YukiSurfApp {
             } else {
                 "Unduhan".to_string()
             };
-            let right_labels: [&str; 7] = [
+            // Tombol cepat Shorts disembunyikan di jendela
+            // sangat sempit (<900) supaya strip tidak overflow;
+            // toggle tetap ada di Pengaturan > Umum.
+            let show_shorts_button = available >= 900.0;
+            let mut right_labels: Vec<&str> = vec![
                 if compact_toolbar { "Atur" } else { "Pengaturan" },
                 "Log",
                 if self.toolbar.locked() {
@@ -3387,6 +3522,9 @@ impl YukiSurfApp {
                 "Bookmark",
                 if compact_toolbar { "Privat" } else { "Tab privat" },
             ];
+            if show_shorts_button {
+                right_labels.push("Shorts");
+            }
             let right_elements = right_labels.len() + usize::from(mini_visible);
             let reserved = right_labels
                 .iter()
@@ -3797,6 +3935,22 @@ impl YukiSurfApp {
                     .clicked()
                 {
                     self.new_private_tab();
+                }
+                // Toggle cepat auto-scroll YouTube Shorts
+                // (v0.1.1): menyala = ice-blue, mati = redup;
+                // langsung berlaku di halaman Shorts terbuka.
+                if show_shorts_button {
+                    let shorts_toggle = ui
+                        .selectable_label(self.config.auto_scroll_shorts, "Shorts")
+                        .on_hover_text(if self.config.auto_scroll_shorts {
+                            "Auto-scroll YouTube Shorts: MENYALA — Short selesai otomatis pindah ke berikutnya. Klik untuk mematikan."
+                        } else {
+                            "Auto-scroll YouTube Shorts: mati. Klik untuk menyalakan; Short yang selesai otomatis pindah ke berikutnya."
+                        });
+                    if shorts_toggle.clicked() {
+                        let enabled = !self.config.auto_scroll_shorts;
+                        self.set_auto_scroll_shorts(enabled);
+                    }
                 }
                 // Mini player (milestone 4): judul lagu/tab musik
                 // + prev/play-pause/next. Muncul hanya saat ada
@@ -5495,6 +5649,26 @@ impl YukiSurfApp {
             .wrap(),
         );
         ui.add_space(6.0);
+        // Auto-scroll YouTube Shorts (v0.1.1): bawaan mati,
+        // toggle juga ada sebagai tombol Shorts di toolbar.
+        let mut auto_scroll = self.config.auto_scroll_shorts;
+        if ui
+            .checkbox(&mut auto_scroll, "Auto-scroll YouTube Shorts")
+            .changed()
+        {
+            self.set_auto_scroll_shorts(auto_scroll);
+        }
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "Saat menyala, Short yang selesai diputar di tab aktif otomatis pindah ke Short berikutnya. Tidak berjalan saat video dijeda, tab latar/beku, atau di luar youtube.com/shorts. Tombol Shorts di toolbar mengubahnya sambil menonton.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            )
+            .wrap(),
+        );
+        ui.add_space(6.0);
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
@@ -6994,6 +7168,46 @@ impl YukiSurfApp {
                             .small()
                             .color(theme::TEXT_DIM),
                     );
+                    // Diagnosis jujur: daftar uBO / sumber
+                    // scriptlet yang mati/gagal/basi disebut,
+                    // karena itu sebab scriptlet tidak cocok.
+                    let problem_sources: Vec<String> = self
+                        .filter_statuses
+                        .iter()
+                        .filter(|st| {
+                            (st.id.starts_with("ubo-")
+                                || SCRIPTLET_SOURCES.iter().any(|d| d.id == st.id))
+                                && !matches!(st.state, ListState::Active)
+                        })
+                        .map(|st| {
+                            let state = match &st.state {
+                                ListState::Disabled => "mati".to_string(),
+                                ListState::Failed(_) => "gagal unduh".to_string(),
+                                ListState::Stale(_) => "basi (unduhan gagal)".to_string(),
+                                ListState::Downloading => "mengunduh".to_string(),
+                                _ => "belum siap".to_string(),
+                            };
+                            format!(
+                                "{} ({state})",
+                                LISTS
+                                    .iter()
+                                    .chain(SCRIPTLET_SOURCES.iter())
+                                    .find(|d| d.id == st.id)
+                                    .map(|d| d.name)
+                                    .unwrap_or(&st.id)
+                            )
+                        })
+                        .collect();
+                    if !problem_sources.is_empty() {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Sumber bermasalah: {}. Nyalakan/perbarui di Pengaturan > Adblock, lalu muat ulang halaman.",
+                                problem_sources.join(", ")
+                            ))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                        );
+                    }
                     ui.add_space(6.0);
                     let mut site_on = self.adblock.site_enabled(&host);
                     // Whitelist menyimpan host persisten: di tab

@@ -210,6 +210,13 @@ pub enum WebEvent {
         host: String,
         names: Vec<String>,
     },
+    /// Hasil injeksi script auto-scroll Shorts (v0.1.1):
+    /// error None = berhasil. Shell hanya mencatat kegagalan
+    /// (sekali per tab sampai berhasil lagi), tanpa URL privat.
+    ShortsInjectResult {
+        id: u64,
+        error: Option<String>,
+    },
     Log(String),
 }
 
@@ -395,6 +402,21 @@ impl TabView {
     pub fn find_stop(&self) {
         self.inner.find_stop()
     }
+    /// Suntik/ubah flag auto-scroll YouTube Shorts di halaman
+    /// tab ini (script idempotent dari crate::shorts). Hasil
+    /// datang sebagai WebEvent::ShortsInjectResult.
+    pub fn set_shorts_auto_scroll(&self, script: &str, tx: &EventTx, ctx: &egui::Context) {
+        self.inner.set_shorts_auto_scroll(script, tx, ctx)
+    }
+    /// Terapkan ulang kosmetik + scriptlet ke dokumen yang
+    /// sudah terbuka (mesin adblock baru siap / baru diperbarui
+    /// saat tab sudah navigasi): tanpa ini tab yang dipulihkan
+    /// sebelum mesin siap tidak pernah dapat scriptlet sampai
+    /// dimuat ulang manual (v0.1.1, dinding anti-adblock
+    /// YouTube dengan perisai "tidak ada yang cocok").
+    pub fn reapply_cosmetic(&self, tx: &EventTx, ctx: &egui::Context) {
+        self.inner.reapply_cosmetic(tx, ctx)
+    }
 }
 
 #[cfg(not(windows))]
@@ -531,6 +553,8 @@ mod imp {
             self.find_start("", tx, ctx)
         }
         pub fn find_stop(&self) {}
+        pub fn set_shorts_auto_scroll(&self, _script: &str, _tx: &EventTx, _ctx: &egui::Context) {}
+        pub fn reapply_cosmetic(&self, _tx: &EventTx, _ctx: &egui::Context) {}
     }
 }
 
@@ -783,6 +807,7 @@ mod imp {
                 let _ = controller.SetIsVisible(false);
             }
 
+            let cosmetic = Rc::new(RefCell::new(CosmeticState::default()));
             register_handlers(
                 id,
                 &controller,
@@ -792,6 +817,7 @@ mod imp {
                 &self.ctx,
                 &self.adblock,
                 private,
+                &cosmetic,
             );
 
             let tab = TabView {
@@ -800,6 +826,7 @@ mod imp {
                 env: self.env.clone(),
                 id,
                 adblock: self.adblock.clone(),
+                cosmetic,
                 find: RefCell::new(None),
                 find_term: RefCell::new(String::new()),
             };
@@ -930,6 +957,10 @@ mod imp {
         env: ICoreWebView2Environment,
         id: u64,
         adblock: Arc<AdblockShared>,
+        /// State kosmetik/scriptlet bersama handler navigasi,
+        /// supaya shell bisa menerapkan ulang setelah mesin
+        /// adblock siap/diperbarui.
+        cosmetic: Rc<RefCell<CosmeticState>>,
         /// Objek Find WebView2 tab ini (dibuat malas saat
         /// Ctrl+F pertama; handler hitungan dipasang sekali).
         find: RefCell<Option<ICoreWebView2Find>>,
@@ -1004,6 +1035,66 @@ mod imp {
                 "if(window.__yukisurfPickerCleanup)window.__yukisurfPickerCleanup(false);"
             };
             execute_script(&self.webview, script);
+        }
+
+        /// Auto-scroll Shorts (v0.1.1): ExecuteScript dengan
+        /// laporan hasil, kegagalan tidak diam-diam hilang.
+        pub fn set_shorts_auto_scroll(&self, script: &str, tx: &EventTx, ctx: &egui::Context) {
+            let id = self.id;
+            let (handler_tx, handler_ctx) = (tx.clone(), ctx.clone());
+            let handler =
+                ExecuteScriptCompletedHandler::create(Box::new(move |error_code, _result| {
+                    let error = if error_code.is_err() {
+                        Some(format!("injeksi auto-scroll Shorts gagal: {error_code:?}"))
+                    } else {
+                        None
+                    };
+                    emit(
+                        &handler_tx,
+                        &handler_ctx,
+                        WebEvent::ShortsInjectResult { id, error },
+                    );
+                    Ok(())
+                }));
+            let wide_script = wide(script);
+            if let Err(e) = unsafe {
+                self.webview
+                    .ExecuteScript(PCWSTR::from_raw(wide_script.as_ptr()), &handler)
+            } {
+                emit(
+                    tx,
+                    ctx,
+                    WebEvent::ShortsInjectResult {
+                        id,
+                        error: Some(format!("injeksi auto-scroll Shorts gagal dimulai: {e}")),
+                    },
+                );
+            }
+        }
+
+        /// Terapkan ulang kosmetik + scriptlet jaminan ke
+        /// dokumen saat ini dan laporkan nama scriptlet yang
+        /// cocok supaya panel perisai jujur.
+        pub fn reapply_cosmetic(&self, tx: &EventTx, ctx: &egui::Context) {
+            let url = self.adblock.doc_url(self.id);
+            if url.is_empty() || url == "about:blank" {
+                return;
+            }
+            apply_cosmetic(&self.webview, &self.adblock, &self.cosmetic, &url);
+            let names = self
+                .adblock
+                .cosmetic(&url)
+                .map(|c| c.scriptlet_names)
+                .unwrap_or_default();
+            emit(
+                tx,
+                ctx,
+                WebEvent::Scriptlets {
+                    id: self.id,
+                    host: host_of(&url),
+                    names,
+                },
+            );
         }
 
         /// TrySuspend (ICoreWebView2_3): timer/animasi berhenti,
@@ -1459,8 +1550,9 @@ mod imp {
         ctx: &egui::Context,
         adblock: &Arc<AdblockShared>,
         private: bool,
+        cosmetic: &Rc<RefCell<CosmeticState>>,
     ) {
-        let cosmetic = Rc::new(RefCell::new(CosmeticState::default()));
+        let cosmetic = cosmetic.clone();
         let mut token: i64 = 0;
         unsafe {
             // --- Navigasi ---
@@ -2756,7 +2848,7 @@ mod imp {
             add_document_created_script(
                 webview,
                 cosmetic,
-                &scriptlet_script(&host, &resources.script),
+                &crate::scriptlets::wrap_scriptlet_script(&host, &resources.script),
             );
         }
         if !resources.procedural.is_empty() {
@@ -2801,20 +2893,6 @@ mod imp {
         }
     }
 
-    /// Bungkus script scriptlet terakit dengan cek host, sama
-    /// seperti CSS kosmetik: script untuk satu situs tidak pernah
-    /// berjalan di situs lain (termasuk iframe pihak ketiga).
-    /// Deklarasi fungsi dependensi + invokasi berada dalam satu
-    /// lingkup IIFE yang sama, persis seperti rakitan mesin.
-    fn scriptlet_script(host: &str, script: &str) -> String {
-        let host_json = serde_json::to_string(host).unwrap_or_else(|_| "\"\"".to_string());
-        format!(
-            "(function(){{try{{var h={host_json};var loc=location.hostname.toLowerCase();\
-             if(loc!==h&&!loc.endsWith('.'+h))return;}}catch(e){{return;}}\
-             {script}\n}})();"
-        )
-    }
-
     /// Suntik CSS kosmetik ke dokumen yang sudah jalan (jaminan
     /// setelah navigasi selesai / SPA pindah rute), lalu minta
     /// class/id halaman untuk selector generik.
@@ -2841,6 +2919,16 @@ mod imp {
             execute_script(
                 webview,
                 &cosmetic_script(&host, "yukisurf-cosmetic", &resources.css),
+            );
+        }
+        // Jaminan scriptlet (v0.1.1): bila script document-created
+        // terlambat/tidak jalan untuk dokumen ini, suntik sekarang;
+        // marker per host di wrapper mencegah injeksi dobel dan
+        // SPA pindah host tetap dapat scriptlet host barunya.
+        if !resources.script.trim().is_empty() {
+            execute_script(
+                webview,
+                &crate::scriptlets::wrap_scriptlet_script(&host, &resources.script),
             );
         }
         if !resources.procedural.is_empty() {

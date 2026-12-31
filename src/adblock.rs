@@ -1438,7 +1438,25 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Unduh teks dengan coba ulang (v0.1.1): raw.githubusercontent
+/// terbukti kadang menutup koneksi tanpa jawaban; satu kegagalan
+/// sesaat tidak boleh menggagalkan seluruh pembaruan scriptlet
+/// dan meninggalkan salinan basi diam-diam.
 fn download_text(url: &str) -> Result<String, String> {
+    let mut last_error = String::new();
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(400 * attempt));
+        }
+        match download_text_once(url) {
+            Ok(text) => return Ok(text),
+            Err(e) => last_error = e,
+        }
+    }
+    Err(format!("{last_error} (sudah dicoba 3 kali)"))
+}
+
+fn download_text_once(url: &str) -> Result<String, String> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -1478,6 +1496,20 @@ fn download_text(url: &str) -> Result<String, String> {
 }
 
 fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let mut last_error = String::new();
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(400 * attempt));
+        }
+        match download_bytes_once(url) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) => last_error = e,
+        }
+    }
+    Err(format!("{last_error} (sudah dicoba 3 kali)"))
+}
+
+fn download_bytes_once(url: &str) -> Result<Vec<u8>, String> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -1849,8 +1881,9 @@ fn prepare_scriptlet_resources(
                     ubo_parsed = Some(parsed);
                 } else {
                     let reason = format!(
-                        "hasil parse hanya {} sumber daya / scriptlet kunci hilang",
-                        parsed.resources.len()
+                        "hasil parse {} sumber daya, scriptlet kunci hilang: {}",
+                        parsed.resources.len(),
+                        missing_key_scriptlets(&parsed.resources).join(", ")
                     );
                     let _ = tx.send(FilterEvent::Log(format!(
                         "Unduhan scriptlet uBlock Origin ditolak: {reason}."
@@ -2144,13 +2177,35 @@ fn prepare_redirect_resources(
     resources
 }
 
+/// Scriptlet kunci yang wajib ada, termasuk dependensi
+/// bersama (arglist-parser/jsonpath dari berkas induk uBO)
+/// dan scriptlet anti-adblock YouTube terkini. Bila salah
+/// satu hilang, salinan dianggap tidak layak dan diunduh
+/// ulang, bukan dipakai diam-diam (v0.1.1: dinding
+/// anti-adblock YouTube lolos saat scriptlet kunci hilang).
+const UBO_KEY_SCRIPTLETS: &[&str] = &[
+    "json-prune.js",
+    "set-constant.js",
+    "safe-self.fn",
+    "arglist-parser.fn",
+    "jsonpath.fn",
+    "trusted-edit-inbound-object.js",
+    "json-prune-fetch-response.js",
+    "trusted-replace-xhr-response.js",
+];
+
+fn missing_key_scriptlets(resources: &[Resource]) -> Vec<&'static str> {
+    UBO_KEY_SCRIPTLETS
+        .iter()
+        .copied()
+        .filter(|key| !resources.iter().any(|r| r.name == *key))
+        .collect()
+}
+
 /// Scriptlet uBO hasil parse layak pakai: cukup banyak dan
-/// scriptlet kunci anti-iklan YouTube ada.
+/// semua scriptlet kunci anti-iklan YouTube ada.
 fn ubo_resources_valid(resources: &[Resource]) -> bool {
-    resources.len() >= 50
-        && resources.iter().any(|r| r.name == "json-prune.js")
-        && resources.iter().any(|r| r.name == "set-constant.js")
-        && resources.iter().any(|r| r.name == "safe-self.fn")
+    resources.len() >= 50 && missing_key_scriptlets(resources).is_empty()
 }
 
 /// Baca salinan lokal berkas scriptlet uBO bila ada.
@@ -2688,6 +2743,40 @@ mod tests {
         assert!(!cosmetic.script.contains("trustedSetCookie("));
     }
 
+    #[test]
+    fn ubo_key_scriptlets_wajib_lengkap() {
+        let make = |names: &[&str]| -> Vec<Resource> {
+            names
+                .iter()
+                .map(|name| Resource {
+                    name: name.to_string(),
+                    aliases: Vec::new(),
+                    kind: adblock::resources::ResourceType::Mime(
+                        adblock::resources::MimeType::ApplicationJavascript,
+                    ),
+                    content: String::new(),
+                    dependencies: Vec::new(),
+                    permission: PermissionMask::default(),
+                })
+                .collect()
+        };
+        // Salinan lama tanpa dependensi induk + scriptlet
+        // anti-adblock terkini: tidak layak, disebut namanya.
+        let old = make(&["json-prune.js", "set-constant.js", "safe-self.fn"]);
+        assert!(!ubo_resources_valid(&old));
+        let missing = missing_key_scriptlets(&old);
+        assert!(missing.contains(&"arglist-parser.fn"));
+        assert!(missing.contains(&"jsonpath.fn"));
+        assert!(missing.contains(&"trusted-edit-inbound-object.js"));
+        // Lengkap (ditambah pengisi sampai >= 50): layak.
+        let mut names: Vec<String> = UBO_KEY_SCRIPTLETS.iter().map(|n| n.to_string()).collect();
+        for i in 0..50 {
+            names.push(format!("pengisi-{i}.js"));
+        }
+        let full = make(&names.iter().map(|n| n.as_str()).collect::<Vec<_>>());
+        assert!(ubo_resources_valid(&full));
+    }
+
     /// Verifikasi live dengan berkas sungguhan yang diunduh manual
     /// ke folder sementara (tidak jalan di CI):
     /// `YUKISURF_LIVE_DIR=/tmp/ys3 cargo test live_scriptlet -- --ignored --nocapture`
@@ -2827,6 +2916,17 @@ mod tests {
                     cosmetic.scriptlet_names
                 );
                 assert!(cosmetic.script.contains("adPlacements"));
+                for key in [
+                    "trusted-edit-inbound-object.js",
+                    "json-prune-fetch-response.js",
+                    "trusted-replace-xhr-response.js",
+                ] {
+                    assert!(
+                        cosmetic.scriptlet_names.iter().any(|n| n == key),
+                        "{url} tanpa {key}: {:?}",
+                        cosmetic.scriptlet_names
+                    );
+                }
             }
         }
 

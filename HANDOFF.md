@@ -675,16 +675,17 @@ Disetujui pemilik 2026-12-29 setelah 5.2.1 disetujui
   SHA-256 dan `YukiSurf.ps1` + SHA-256 ke rilis tag
   (tunggu rilis manual maks 10 menit, `--clobber`,
   permissions contents: write) — total 8 aset. Versi
-  non-tag bawaan skrip CI `0.1.0`;
+  non-tag bawaan skrip CI `0.1.1`;
   naikkan bersama CURRENT_VERSION.
 - Terkonfirmasi di laptop pemilik 2026-12-30 (tes satu
   jalan 6 langkah semua lolos): Setup 6.1 terpasang, data
   lama utuh, browser default + link aplikasi lain membuka
   tab di jendela yang sama, popup tidak terpental,
   uninstall menjawab No (simpan data) + pasang lagi data
-  kembali. Karena itu v0.1.0 dikunci rilis penuh
-  2026-12-30, isi sama 6.1 tanpa perubahan fitur, publish
-  GitHub menyusul (belum terbit; jangan klaim sudah).
+  kembali. Karena itu v0.1.0 dikunci dan terbit rilis penuh
+  2026-12-30 (Latest, 8 aset), isi sama 6.1 tanpa perubahan
+  fitur. Update dua klik 6.1 -> 0.1.0 belum terkonfirmasi
+  pemilik — jangan klaim sudah.
   Rincian yang tidak disebut dalam 6 langkah itu (mis.
   fokus dari minimize, serah-terima mutex updater dua
   klik dari salinan terpasang, uninstall Yes) jangan
@@ -697,7 +698,8 @@ clippy (termasuk target Windows) + tes, cross-compile
 `cargo xwin build --release --target x86_64-pc-windows-msvc` dari
 Linux, kemas zip + exe lepas, masing-masing `.sha256`, rilis
 per milestone di GitHub (prerelease untuk milestone; v0.1.0
-rilis penuh terkunci 2026-12-30, publish menyusul), CI Windows
+rilis penuh terbit 2026-12-30; v0.1.1 disiapkan 2026-12-31
+belum terbit), CI Windows
 sebagai verifikasi
 dan pengompilasi/pengunggah installer Setup + SHA-256 serta
 pembuat/penguji/pengunggah `YukiSurf.ps1` + SHA-256 pada tag
@@ -817,3 +819,42 @@ sumber daya sungguhan; hasil anti-iklan YouTube tetap hanya terbukti
 di laptop pemilik. Setiap milestone wajib disertai
 checklist tes sekali jalan untuk laptop pemilik, dan jangan klaim
 fitur Windows bekerja sebelum pemilik mengonfirmasi di perangkatnya.
+
+
+## v0.1.1 — Auto-scroll Shorts + anti-adblock YouTube (2026-12-31; belum terbit)
+
+Auto-scroll Shorts (`src/shorts.rs`, logika murni + JS
+idempotent `window.__yukisurfShorts`, polling 500ms): config
+`auto_scroll_shorts` bawaan mati termasuk config lama; tombol
+Shorts toolbar (sembunyi < 900px, lebar cadangan terukur dari
+label nyata) + checkbox Pengaturan > Umum; shell mengirim flag
+ke tab Shorts aktif tidak beku saja (`apply_shorts_auto_scroll`
+di activate/freeze/resume/Source/NavCompleted/toggle), tab lain
+menerima flag mati. Guard host ketat youtube/www/m +
+`/shorts/<id>`; advance sekali per id (ended/dekat akhir
+0,35 dtk/loop), jeda pengguna/mengetik/latar tidak advance;
+klik tombol next Shorts, fallback ArrowDown + scroll container.
+Advance rutin sengaja tidak dilog; toggle + kegagalan injeksi
+dilog tanpa URL privat. Jangan longgarkan guard host/path.
+
+Anti-adblock YouTube: pemilik kena dinding 2026-12-31 dengan
+perisai "scriptlet tidak ada yang cocok" padahal 13 daftar +
+273 sumber daya segar. Reproduksi lokal unduhan resmi hari itu:
+14 scriptlet cocok www.youtube.com/watch (154 sumber daya uBO
+persis pemilik), rakitan lolos node --check + jalan. Jadi bukan
+format baru/izin trusted/host. Celah nyata yang diperbaiki:
+jaminan injeksi scriptlet di `apply_cosmetic` (sebelumnya hanya
+CSS/prosedural) dengan penanda per host
+`scriptlets::wrap_scriptlet_script`; tab terbuka menerima ulang
+cosmetic+scriptlet + nama perisai segar setelah mesin
+terpasang/diupdate (`TabView::reapply_cosmetic`, cosmetic
+dibagi Rc ke TabView); validasi uBO mewajibkan
+`UBO_KEY_SCRIPTLETS` (salinan lama tanpa dependensi induk/
+scriptlet anti-adblock ditolak disebut namanya, diunduh ulang);
+unduhan dicoba 3 kali; perisai/log menyebut sumber
+mati/gagal/basi + log khusus YouTube tanpa scriptlet cocok.
+Batas: scriptlet lama host sama tidak diganti di tempat
+(penanda), muat ulang setelah update daftar; deteksi YouTube
+kucing-kucingan, dinding bisa kembali. Tes live ignorable
+`live_scriptlet_resources` kini menegaskan scriptlet kunci
+YouTube; jangan bundel daftar/sumber unduhan ke repo.

@@ -95,6 +95,11 @@ pub struct Config {
     /// persis IDM pemilik, bisa diedit/ditambah/direset.
     /// Config lama tanpa field ini terbaca bawaan IDM.
     pub download_categories: Vec<crate::daily::DownloadCategory>,
+    /// Auto-scroll YouTube Shorts (v0.1.1): Short selesai
+    /// otomatis pindah ke berikutnya. Bawaan MATI termasuk
+    /// config lama; pengguna menyalakan sendiri lewat
+    /// Pengaturan > Umum atau tombol Shorts di toolbar.
+    pub auto_scroll_shorts: bool,
 }
 
 /// Zoom persisten satu host (persen, 100 = normal).
@@ -177,6 +182,7 @@ impl Default for Config {
             download_ask_before: true,
             download_split_folders: true,
             download_categories: crate::daily::default_download_categories(),
+            auto_scroll_shorts: false,
         }
     }
 }
@@ -538,6 +544,8 @@ mod tests {
         assert!(loaded.download_split_folders);
         assert_eq!(loaded.download_categories.len(), 6);
         assert_eq!(loaded.download_categories[0].name, "Compressed");
+        // Auto-scroll Shorts (v0.1.1): config lama terbaca mati.
+        assert!(!loaded.auto_scroll_shorts);
         let _ = fs::remove_dir_all(&dir);
     }
 

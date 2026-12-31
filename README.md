@@ -11,20 +11,33 @@ Edge/Chrome dan update keamanan mesinnya diurus Microsoft.
 
 ## Status
 
-**v0.1.0 — rilis penuh terkunci 2026-12-30** (publish menyusul;
-belum diklaim terbit). Isinya sama dengan milestone 6.1, tanpa
-perubahan fitur: yang berubah hanya nomor versi dikunci. Gerbangnya
-lolos di laptop pemilik 2026-12-30, tes satu jalan 6 langkah semua
-berhasil: Setup 6.1 terpasang, data lama utuh, browser default +
-link dari aplikasi lain membuka tab di jendela yang sama, popup
-tidak terpental lagi, dan uninstall menjawab No (simpan data) lalu
-pasang lagi data kembali. Rilisnya 8 aset: Setup, zip, exe lepas,
-dan `YukiSurf.ps1`, masing-masing dengan `.sha256`; Setup + ps1
-diunggah CI pada tag. Yang tetap jujur belum selesai: CNAME
-uncloaking sengaja ditunda, dan beberapa hal terbangun belum
-terbukti di perangkat (isolasi tab privat, ukuran CPU/RAM Mode
-Beku + mini player + pemicu AutoCAD/Revit, ukur ulang 10 lagu,
-kategori unduhan lain/Nanti/Batal) — lihat ROADMAP.
+**v0.1.1 — disiapkan 2026-12-31, belum terbit.** Auto-scroll
+YouTube Shorts on/off (bawaan mati; tombol **Shorts** di toolbar
+atau Pengaturan > Umum; hanya tab aktif di youtube.com/shorts,
+sekali per video, tidak saat dijeda/tab latar/beku) + perbaikan
+anti-adblock YouTube: scriptlet kini dijamin terinjeksi (penanda
+per host, tanpa dobel), tab yang sudah terbuka menerima mesin
+baru setelah update daftar/engine siap, validasi sumber daya uBO
+mewajibkan scriptlet kunci terkini, unduhan sumber dicoba ulang
+3 kali, dan panel perisai/log menyebut sumber yang
+mati/gagal/basi. Reproduksi lokal 2026-12-31 dengan daftar +
+sumber resmi hari itu: 14 scriptlet cocok untuk
+www.youtube.com/watch (termasuk trusted-edit-inbound-object).
+Batas jujur: deteksi YouTube kucing-kucingan, dinding
+"Pemblokir iklan" bisa kembali; auto-scroll bergantung struktur
+halaman Shorts dan belum teruji di perangkat pemilik.
+
+**v0.1.0 — rilis penuh terbit 2026-12-30** (Latest, bukan
+prerelease; 8 aset: Setup, zip, exe lepas, `YukiSurf.ps1`,
+masing-masing `.sha256`; Setup + ps1 dari CI tag). Isinya sama
+dengan milestone 6.1; gerbang tes satu jalan 6 langkah lolos di
+laptop pemilik hari yang sama. Update dua klik 6.1 -> 0.1.0
+belum terkonfirmasi pemilik. Yang tetap jujur belum selesai:
+CNAME uncloaking sengaja ditunda, dan beberapa hal terbangun
+belum terbukti di perangkat (isolasi tab privat, ukuran
+CPU/RAM Mode Beku + mini player + pemicu AutoCAD/Revit, ukur
+ulang 10 lagu, kategori unduhan lain/Nanti/Batal) — lihat
+ROADMAP.
 
 Milestone 3.1.4 — fondasi (shell, multi-tab, navigasi, session
 restore, pengaturan tersimpan, log diagnostik live, cek komponen

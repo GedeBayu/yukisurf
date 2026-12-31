@@ -1,6 +1,69 @@
 # Changelog YukiSurf
 
-## v0.1.1 — Auto-scroll Shorts + anti-adblock YouTube (2026-12-31; belum terbit)
+## v0.1.2 — Timing injeksi scriptlet (2026-12-31; belum terbit)
+
+Umpan balik pemilik setelah v0.1.1 terbit 2026-12-31:
+auto-scroll YouTube Shorts jalan lancar, belum ada kendala;
+tetapi dinding "Pemblokir iklan" YouTube masih kena.
+
+Diagnosis: `AddScriptToExecuteOnDocumentCreated` bersifat
+asinkron dan Microsoft hanya menjamin script jalan sebelum
+script halaman pada navigasi berikutnya setelah handler
+registrasi selesai. Cara lama mendaftarkan scriptlet di
+NavigationStarting, berlomba dengan pembuatan dokumen
+tujuan — scriptlet anti-adblock bisa kalah cepat dari script
+halaman walau perisai menyebut scriptlet cocok.
+
+Perbaikan:
+
+- Pre-registrasi ditunggu sebelum navigasi shell:
+  `TabView::navigate` memanggil `prepare_cosmetic(wait=true)`
+  dan menunggu handler registrasi selesai
+  (`wait_for_async_operation`) sebelum `Navigate`.
+- Registrasi persisten per isi: kunci hash
+  host+CSS+scriptlet+prosedural; isi sama = registrasi
+  dipertahankan antar-navigasi sehost (muat ulang,
+  kembali/maju, klik tautan sehost), tidak dicabut-pasang
+  ulang yang membuka lomba baru.
+- Re-registrasi saat mesin/daftar update: isi berubah =
+  registrasi lama dicabut, yang baru didaftarkan dan
+  ditunggu (`reapply_cosmetic` setelah mesin
+  terpasang/diperbarui).
+- Kegagalan registrasi dilog: jalur tunggu maupun asinkron
+  mencatat "Registrasi scriptlet document-created gagal"
+  ke log diagnostik dan mengosongkan kunci prepared supaya
+  dicoba lagi, tidak diam-diam.
+- Perisai jujur: akar nama cocok kosong terbukti urutan
+  event — handler NavigationStarting mengantrekan
+  Scriptlets dari prepare_cosmetic SEBELUM NavStarting,
+  lalu shell mengosongkan nama tab di NavStarting, jadi
+  laporan cocok selalu terhapus (bukti pemilik 2026-12-31
+  13:23 WIB di halaman Shorts: 575 request diblokir,
+  "tidak ada yang cocok"). Kini NavStarting diantrekan
+  dulu, dan jaminan sesudah navigasi selesai/SPA
+  (`apply_cosmetic`) melaporkan ulang jumlah/nama cocok
+  sebenarnya untuk URL itu. Log scriptlet di-dedupe per
+  host+nama; cocok=0 di youtube.com dilog dengan alasan
+  (mesin belum siap / sumber mati-gagal / pembaruan
+  berjalan / adblock mati-whitelist / tidak ada aturan
+  cocok), teruji unit.
+- Versi 0.1.2 di updater/Cargo/installer/CI fallback,
+  urutan 0.1.2 > 0.1.1 teruji.
+
+Batas jujur: klik tautan pindah host dari dalam halaman —
+registrasi host baru untuk dokumen itu tetap asinkron
+(tidak ada deferral di NavigationStarting; jaminan
+ExecuteScript menyusul di NavigationCompleted, mungkin
+terlambat untuk script halaman yang jalan sangat awal).
+Enforcement akun/IP dari sisi server YouTube bisa tetap
+kena walau scriptlet tepat waktu. Deteksi YouTube
+kucing-kucingan, dinding bisa kembali. Belum terbit dan
+belum teruji di perangkat pemilik; rilis penuh (bukan
+prerelease) 8 aset menyusul, Setup + ps1 dari CI tag.
+Jangan klaim dinding sembuh sebelum pemilik
+membuktikannya.
+
+## v0.1.1 — Auto-scroll Shorts + anti-adblock YouTube (terbit 2026-12-31)
 
 Permintaan pemilik 2026-12-31: auto-scroll YouTube Shorts bisa
 on/off, langsung dibangun; di hari yang sama YouTube menampilkan

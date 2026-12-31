@@ -675,7 +675,7 @@ Disetujui pemilik 2026-12-29 setelah 5.2.1 disetujui
   SHA-256 dan `YukiSurf.ps1` + SHA-256 ke rilis tag
   (tunggu rilis manual maks 10 menit, `--clobber`,
   permissions contents: write) — total 8 aset. Versi
-  non-tag bawaan skrip CI `0.1.1`;
+  non-tag bawaan skrip CI `0.1.2`;
   naikkan bersama CURRENT_VERSION.
 - Terkonfirmasi di laptop pemilik 2026-12-30 (tes satu
   jalan 6 langkah semua lolos): Setup 6.1 terpasang, data
@@ -698,8 +698,8 @@ clippy (termasuk target Windows) + tes, cross-compile
 `cargo xwin build --release --target x86_64-pc-windows-msvc` dari
 Linux, kemas zip + exe lepas, masing-masing `.sha256`, rilis
 per milestone di GitHub (prerelease untuk milestone; v0.1.0
-rilis penuh terbit 2026-12-30; v0.1.1 disiapkan 2026-12-31
-belum terbit), CI Windows
+rilis penuh terbit 2026-12-30; v0.1.1 terbit 2026-12-31;
+v0.1.2 disiapkan 2026-12-31 belum terbit), CI Windows
 sebagai verifikasi
 dan pengompilasi/pengunggah installer Setup + SHA-256 serta
 pembuat/penguji/pengunggah `YukiSurf.ps1` + SHA-256 pada tag
@@ -821,7 +821,7 @@ checklist tes sekali jalan untuk laptop pemilik, dan jangan klaim
 fitur Windows bekerja sebelum pemilik mengonfirmasi di perangkatnya.
 
 
-## v0.1.1 — Auto-scroll Shorts + anti-adblock YouTube (2026-12-31; belum terbit)
+## v0.1.1 — Auto-scroll Shorts + anti-adblock YouTube (terbit 2026-12-31)
 
 Auto-scroll Shorts (`src/shorts.rs`, logika murni + JS
 idempotent `window.__yukisurfShorts`, polling 500ms): config
@@ -858,3 +858,52 @@ Batas: scriptlet lama host sama tidak diganti di tempat
 kucing-kucingan, dinding bisa kembali. Tes live ignorable
 `live_scriptlet_resources` kini menegaskan scriptlet kunci
 YouTube; jangan bundel daftar/sumber unduhan ke repo.
+
+## v0.1.2 — Timing injeksi scriptlet (2026-12-31; belum terbit)
+
+Umpan balik pemilik di v0.1.1: auto-scroll Shorts jalan
+lancar tanpa kendala (terverifikasi 2026-12-31), dinding
+"Pemblokir iklan" YouTube masih kena. Akar timing:
+`AddScriptToExecuteOnDocumentCreated` asinkron; Microsoft
+hanya menjamin script sebelum script halaman pada navigasi
+berikutnya setelah handler registrasi selesai. Registrasi
+di NavigationStarting (cara lama) berlomba dengan pembuatan
+dokumen tujuan.
+
+Perbaikan di `src/web.rs` + `src/app.rs`:
+`TabView::navigate` memanggil `prepare_cosmetic(wait=true)`
+— registrasi ditunggu (`wait_for_async_operation`) sebelum
+`Navigate` dari shell. `CosmeticState.prepared_key` = hash
+host+CSS+scriptlet+prosedural; isi sama = registrasi
+persisten dipertahankan antar-navigasi sehost (muat ulang,
+kembali/maju, klik sehost), jangan cabut-pasang ulang.
+Mesin/daftar update mengubah isi = re-registrasi ditunggu
+lewat `reapply_cosmetic`. Kegagalan registrasi (jalur
+tunggu maupun asinkron) dilog "Registrasi scriptlet
+document-created gagal" + prepared_key dikosongkan agar
+dicoba lagi; jangan buat diam-diam lagi.
+
+Perisai: akar nama cocok kosong = urutan event.
+NavigationStarting lama mengantrekan Scriptlets (dari
+prepare_cosmetic) sebelum NavStarting; shell mengosongkan
+`tab.scriptlet_names` di NavStarting sehingga laporan
+cocok terhapus — perisai selalu kosong di YouTube/Shorts
+(bukti pemilik 13:23 WIB, 575 diblokir). Jangan balik
+urutan: NavStarting dulu, baru prepare_cosmetic.
+`apply_cosmetic` (jaminan sesudah NavigationCompleted/
+SPA SourceChanged/reapply) kini juga mengantrekan
+Scriptlets dengan nama sebenarnya untuk URL itu; log
+di-dedupe `tab.scriptlet_log_key` (reset NavStarting);
+cocok=0 di youtube.com dilog alasannya lewat
+`scriptlet_empty_reason` (mesin/sumber/pembaruan/
+whitelist/tidak ada aturan). Cache engine deserialize
+sudah memasang ulang resources (`use_resources`) +
+fn_names — bukan akar masalah.
+
+Batas jujur: klik tautan pindah host dari dalam halaman —
+registrasi host baru untuk dokumen itu tetap asinkron
+(tidak ada deferral NavigationStarting; jaminan
+ExecuteScript di NavigationCompleted bisa terlambat).
+Enforcement akun/IP server-side YouTube bisa tetap kena.
+Deteksi kucing-kucingan. Belum terbit, belum teruji di
+perangkat; jangan klaim dinding sembuh.

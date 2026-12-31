@@ -361,6 +361,11 @@ struct Tab {
     /// Scriptlet yang disuntik untuk dokumen saat ini (diagnostik
     /// panel perisai; reset tiap navigasi dokumen utama).
     scriptlet_names: Vec<String>,
+    /// Kunci log scriptlet terakhir (host + nama) anti-spam:
+    /// event Scriptlets kini datang dari prepare + jaminan
+    /// sesudah navigasi/SPA; log hanya bila berubah.
+    /// Direset tiap NavStarting.
+    scriptlet_log_key: String,
     // Mode Beku + tab tidur + mini player (milestone 4).
     frozen: bool,
     freeze_reason: Option<FreezeReason>,
@@ -422,6 +427,7 @@ impl Tab {
             blocked_count: 0,
             blocked_logged: 0,
             scriptlet_names: Vec::new(),
+            scriptlet_log_key: String::new(),
             frozen: false,
             freeze_reason: None,
             suspend_pending: false,
@@ -2198,6 +2204,7 @@ impl YukiSurfApp {
             return;
         }
         let private = self.tabs[index].private;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         let tab = &mut self.tabs[index];
         // Navigasi yang diminta pengguna sendiri (address bar,
         // bookmark, history) mematikan penjaga popup: Shopee
@@ -2205,7 +2212,10 @@ impl YukiSurfApp {
         tab.popup_origin = None;
         tab.url = url.to_string();
         tab.loading = true;
-        let navigate_error = tab.view.as_ref().and_then(|view| view.navigate(url).err());
+        let navigate_error = tab
+            .view
+            .as_ref()
+            .and_then(|view| view.navigate(url, &tx, &ctx).err());
         if let Some(e) = navigate_error {
             self.log_line(if private {
                 format!("Gagal navigasi tab privat: {e}")
@@ -2638,6 +2648,7 @@ impl YukiSurfApp {
                         tab.blocked_count = 0;
                         tab.blocked_logged = 0;
                         tab.scriptlet_names.clear();
+                        tab.scriptlet_log_key.clear();
                         // Dokumen baru: keadaan media lama tidak
                         // berlaku lagi untuk mini player.
                         tab.media = None;
@@ -3102,27 +3113,40 @@ impl YukiSurfApp {
                 }
                 WebEvent::Scriptlets { id, host, names } => {
                     let mut private = false;
+                    let mut log_key_changed = false;
+                    let key = format!("{host}\u{1}{}", names.join(","));
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.scriptlet_names = names.clone();
                         private = tab.private;
+                        log_key_changed = tab.scriptlet_log_key != key;
+                        tab.scriptlet_log_key = key;
                     }
-                    if !names.is_empty() && !private {
+                    if !log_key_changed || private {
+                        // Event berulang (prepare + jaminan
+                        // sesudah navigasi/SPA) dengan isi sama:
+                        // perisai sudah benar, log jangan spam.
+                    } else if !names.is_empty() {
                         self.log_line(format!(
                             "Scriptlet adblock di {host}: {} diterapkan ({}).",
                             names.len(),
                             names.join(", ")
                         ));
-                    } else if names.is_empty()
-                        && !private
-                        && (host == "youtube.com" || host.ends_with(".youtube.com"))
-                        && self.adblock.has_engine()
-                        && !self.filter_busy
-                    {
-                        // YouTube tanpa scriptlet cocok = gejala
-                        // dinding anti-adblock; catat penyebab
-                        // yang bisa diperiksa pengguna.
+                    } else if host == "youtube.com" || host.ends_with(".youtube.com") {
+                        // YouTube cocok=0 = gejala dinding
+                        // anti-adblock; sebut alasan yang bisa
+                        // diperiksa: mesin belum siap, sumber
+                        // scriptlet mati/gagal, pembaruan
+                        // berjalan, atau mesin+sumber aktif
+                        // tetapi tidak ada aturan cocok untuk
+                        // URL/host ini.
+                        let reason = scriptlet_empty_reason(
+                            self.adblock.has_engine(),
+                            self.adblock.scriptlet_count(),
+                            self.filter_busy,
+                            self.adblock.site_enabled(&host),
+                        );
                         self.log_line(format!(
-                            "Scriptlet adblock di {host}: tidak ada yang cocok. Periksa daftar uBlock (filters/quick-fixes) dan sumber scriptlet aktif di Pengaturan > Adblock, tekan Perbarui daftar filter, lalu muat ulang halaman."
+                            "Scriptlet adblock di {host}: tidak ada yang cocok — {reason}."
                         ));
                     }
                 }
@@ -9194,12 +9218,35 @@ fn select_all_address(ctx: &egui::Context, id: egui::Id, text: &str) {
     }
 }
 
+/// Alasan diagnostik scriptlet cocok=0 (log perisai YouTube):
+/// bedakan mesin belum siap, adblock mati/whitelist, sumber
+/// scriptlet belum/gagal terunduh, pembaruan daftar berjalan,
+/// dan mesin+sumber aktif tetapi tidak ada aturan cocok.
+fn scriptlet_empty_reason(
+    has_engine: bool,
+    scriptlet_count: usize,
+    filter_busy: bool,
+    site_enabled: bool,
+) -> &'static str {
+    if !site_enabled {
+        "adblock mati untuk situs ini (toggle/whitelist), scriptlet memang tidak disuntik"
+    } else if !has_engine {
+        "mesin adblock belum siap (daftar masih dimuat/diunduh); tunggu lalu muat ulang halaman"
+    } else if scriptlet_count == 0 {
+        "sumber daya scriptlet belum terunduh/gagal/mati; periksa Pengaturan > Adblock lalu tekan Perbarui daftar filter"
+    } else if filter_busy {
+        "pembaruan daftar filter + scriptlet sedang berjalan; tunggu selesai lalu muat ulang halaman"
+    } else {
+        "mesin dan sumber scriptlet aktif tetapi tidak ada aturan scriptlet cocok untuk URL/host ini; periksa daftar uBlock filters/quick-fixes aktif di Pengaturan > Adblock, tekan Perbarui daftar filter, lalu muat ulang halaman"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         daily_panel_layout, download_dialog_rect, download_notification_geometry,
-        filter_table_columns, settings_body_height, settings_layout, split_columns,
-        tab_scroll_offset, tab_strip_content_width, tab_strip_plan, tab_title_width,
+        filter_table_columns, scriptlet_empty_reason, settings_body_height, settings_layout,
+        split_columns, tab_scroll_offset, tab_strip_content_width, tab_strip_plan, tab_title_width,
         uniform_tab_width, upsert_download_notification, DownloadNotification, SettingsCategory,
         SETTINGS_GAP, SETTINGS_PAGE_PADDING, SETTINGS_SIDEBAR_WIDTH, TAB_GAP, TAB_WIDTH_MAX,
         TAB_WIDTH_MIN,
@@ -9457,5 +9504,13 @@ mod tests {
                 "Data"
             ]
         );
+    }
+    #[test]
+    fn scriptlet_empty_reason_membedakan_sebab() {
+        assert!(scriptlet_empty_reason(false, 0, false, false).contains("whitelist"));
+        assert!(scriptlet_empty_reason(false, 273, false, true).contains("belum siap"));
+        assert!(scriptlet_empty_reason(true, 0, false, true).contains("sumber daya"));
+        assert!(scriptlet_empty_reason(true, 273, true, true).contains("sedang berjalan"));
+        assert!(scriptlet_empty_reason(true, 273, false, true).contains("tidak ada aturan"));
     }
 }

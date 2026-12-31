@@ -317,8 +317,8 @@ pub struct TabView {
 }
 
 impl TabView {
-    pub fn navigate(&self, url: &str) -> Result<(), String> {
-        self.inner.navigate(url)
+    pub fn navigate(&self, url: &str, tx: &EventTx, ctx: &egui::Context) -> Result<(), String> {
+        self.inner.navigate(url, tx, ctx)
     }
     pub fn back(&self) {
         self.inner.back()
@@ -485,7 +485,12 @@ mod imp {
     pub struct TabView;
 
     impl TabView {
-        pub fn navigate(&self, _url: &str) -> Result<(), String> {
+        pub fn navigate(
+            &self,
+            _url: &str,
+            _tx: &EventTx,
+            _ctx: &egui::Context,
+        ) -> Result<(), String> {
             Ok(())
         }
         pub fn back(&self) {}
@@ -831,7 +836,7 @@ mod imp {
                 find_term: RefCell::new(String::new()),
             };
             if !url.is_empty() {
-                tab.navigate(url)?;
+                tab.navigate(url, &self.tx, &self.ctx)?;
             }
             Ok(tab)
         }
@@ -978,7 +983,32 @@ mod imp {
     }
 
     impl TabView {
-        pub fn navigate(&self, url: &str) -> std::result::Result<(), String> {
+        pub fn navigate(
+            &self,
+            url: &str,
+            tx: &EventTx,
+            ctx: &egui::Context,
+        ) -> std::result::Result<(), String> {
+            // Scriptlet WAJIB terdaftar SEBELUM navigasi dimulai:
+            // AddScriptToExecuteOnDocumentCreated bersifat
+            // asinkron dan Microsoft hanya menjaminnya untuk
+            // navigasi berikutnya setelah handler selesai.
+            // Mendaftarkannya di NavigationStarting (cara lama)
+            // berlomba dengan pembuatan dokumen tujuan, sehingga
+            // scriptlet anti-adblock YouTube bisa kalah cepat
+            // dari script halaman (dinding 2026-12-31 walau
+            // perisai menyebut scriptlet cocok). Di sini
+            // registrasi ditunggu selesai dulu, baru Navigate.
+            prepare_cosmetic(
+                self.id,
+                &self.webview,
+                &self.adblock,
+                &self.cosmetic,
+                url,
+                tx,
+                ctx,
+                true,
+            );
             let target = wide(url);
             unsafe { self.webview.Navigate(PCWSTR::from_raw(target.as_ptr())) }
                 .map_err(|e| err_text("navigasi halaman", e))
@@ -1080,20 +1110,30 @@ mod imp {
             if url.is_empty() || url == "about:blank" {
                 return;
             }
-            apply_cosmetic(&self.webview, &self.adblock, &self.cosmetic, &url);
-            let names = self
-                .adblock
-                .cosmetic(&url)
-                .map(|c| c.scriptlet_names)
-                .unwrap_or_default();
-            emit(
+            // Daftarkan ulang script document-created untuk
+            // navigasi berikutnya (mesin/daftar baru), lalu
+            // suntik jaminan ke dokumen yang sudah terbuka.
+            // prepare_cosmetic melaporkan nama scriptlet ke
+            // perisai; kunci isi yang sama = registrasi lama
+            // dipertahankan, tidak dicabut-dipasang ulang.
+            prepare_cosmetic(
+                self.id,
+                &self.webview,
+                &self.adblock,
+                &self.cosmetic,
+                &url,
                 tx,
                 ctx,
-                WebEvent::Scriptlets {
-                    id: self.id,
-                    host: host_of(&url),
-                    names,
-                },
+                true,
+            );
+            apply_cosmetic(
+                self.id,
+                &self.webview,
+                &self.adblock,
+                &self.cosmetic,
+                &url,
+                tx,
+                ctx,
             );
         }
 
@@ -1535,6 +1575,17 @@ mod imp {
     #[derive(Default)]
     struct CosmeticState {
         script_ids: Vec<String>,
+        /// Hash isi (host+CSS+scriptlet+prosedural) registrasi
+        /// document-created yang sedang terpasang. Sama =
+        /// pertahankan registrasi persistennya; mencabut lalu
+        /// memasang ulang di NavigationStarting membuat tiap
+        /// muat ulang/navigasi sehost berlomba lagi dengan
+        /// pembuatan dokumen.
+        prepared_key: u64,
+        /// Jumlah script registrasi prepared_key; registrasi
+        /// asinkron yang belum selesai tidak boleh dianggap
+        /// menjamin navigasi berikutnya.
+        prepared_count: usize,
         exceptions: HashSet<String>,
         generichide: bool,
         last_url: String,
@@ -1567,23 +1618,17 @@ mod imp {
                         if args.Uri(&mut uri).is_ok() {
                             let url = take_pwstr(uri);
                             adblock.set_doc_url(id, &url);
-                            // CSS kosmetik + scriptlet sedini
-                            // mungkin: pasang script document-created
-                            // untuk dokumen tujuan (dijaga cek host
-                            // di dalam script), cabut yang lama.
-                            // Scriptlet WAJIB di sini, sebelum
-                            // pemutar halaman membaca responsnya;
-                            // NavigationCompleted hanya menyuntik
-                            // ulang CSS lewat ExecuteScript.
-                            prepare_cosmetic(
-                                id,
-                                &webview_clone,
-                                &adblock,
-                                &cosmetic,
-                                &url,
-                                &tx,
-                                &ctx,
-                            );
+                            // URUTAN EVENT PENTING (bug perisai
+                            // 2026-12-31): NavStarting HARUS
+                            // diantrekan SEBELUM prepare_cosmetic
+                            // mengantrekan Scriptlets. Shell
+                            // mengosongkan nama scriptlet tab di
+                            // NavStarting; urutan lama
+                            // (prepare lalu NavStarting) membuat
+                            // nama cocok yang baru dilaporkan
+                            // langsung terhapus, perisai selalu
+                            // "tidak ada yang cocok" walau
+                            // scriptlet terdaftar/terinjeksi.
                             let mut initiated = windows::core::BOOL::default();
                             let user_initiated =
                                 args.IsUserInitiated(&mut initiated).is_ok() && initiated.as_bool();
@@ -1592,9 +1637,35 @@ mod imp {
                                 &ctx,
                                 WebEvent::NavStarting {
                                     id,
-                                    url,
+                                    url: url.clone(),
                                     user_initiated,
                                 },
+                            );
+                            // CSS kosmetik + scriptlet sedini
+                            // mungkin: pasang script document-created
+                            // untuk dokumen tujuan (dijaga cek host
+                            // di dalam script), cabut yang lama.
+                            // Scriptlet WAJIB di sini, sebelum
+                            // pemutar halaman membaca responsnya;
+                            // NavigationCompleted hanya menyuntik
+                            // ulang CSS lewat ExecuteScript.
+                            // Navigasi dari halaman (klik tautan):
+                            // registrasi persisten sehost dari
+                            // dokumen sebelumnya sudah menjamin
+                            // document_start; pindah host masih
+                            // berlomba (tidak ada deferral di
+                            // NavigationStarting), jaminan
+                            // ExecuteScript menyusul di
+                            // NavigationCompleted.
+                            prepare_cosmetic(
+                                id,
+                                &webview_clone,
+                                &adblock,
+                                &cosmetic,
+                                &url,
+                                &tx,
+                                &ctx,
+                                false,
                             );
                         }
                     }
@@ -1626,7 +1697,15 @@ mod imp {
                             // Pastikan CSS kosmetik terpasang di
                             // dokumen ini + selector generik untuk
                             // class/id yang ada di halaman.
-                            apply_cosmetic(&sender, &adblock, &cosmetic, &adblock.doc_url(id));
+                            apply_cosmetic(
+                                id,
+                                &sender,
+                                &adblock,
+                                &cosmetic,
+                                &adblock.doc_url(id),
+                                &tx,
+                                &ctx,
+                            );
                             emit(&tx, &ctx, history_event(id, &sender));
                         }
                         Ok(())
@@ -1648,7 +1727,7 @@ mod imp {
                                 // SPA pindah rute tanpa navigasi
                                 // penuh: suntik ulang kosmetik untuk
                                 // URL baru.
-                                apply_cosmetic(&sender, &adblock, &cosmetic, &url);
+                                apply_cosmetic(id, &sender, &adblock, &cosmetic, &url, &tx, &ctx);
                             }
                             emit(&tx, &ctx, WebEvent::Source { id, url });
                         }
@@ -2797,6 +2876,7 @@ mod imp {
     /// lewat jalur ini (sejak dokumen dibuat, konteks halaman
     /// utama); SPA yang pindah rute tidak disuntik ulang karena
     /// proxy scriptlet tetap hidup di dokumen yang sama.
+    #[allow(clippy::too_many_arguments)]
     fn prepare_cosmetic(
         id: u64,
         webview: &ICoreWebView2,
@@ -2805,9 +2885,12 @@ mod imp {
         url: &str,
         tx: &EventTx,
         ctx: &egui::Context,
+        wait: bool,
     ) {
         let host = host_of(url);
-        {
+        // Adblock mati / situs di-whitelist / mesin belum siap:
+        // tidak ada CSS, tidak ada scriptlet; cabut registrasi lama.
+        let Some(resources) = adblock.cosmetic(url) else {
             let mut state = cosmetic.borrow_mut();
             for script_id in state.script_ids.drain(..) {
                 let wide_id = wide(&script_id);
@@ -2816,11 +2899,10 @@ mod imp {
                         .RemoveScriptToExecuteOnDocumentCreated(PCWSTR::from_raw(wide_id.as_ptr()));
                 }
             }
+            state.prepared_key = 0;
+            state.prepared_count = 0;
             state.last_url = url.to_string();
-        }
-        // Adblock mati / situs di-whitelist / mesin belum siap:
-        // tidak ada CSS, tidak ada scriptlet.
-        let Some(resources) = adblock.cosmetic(url) else {
+            drop(state);
             emit(
                 tx,
                 ctx,
@@ -2832,31 +2914,70 @@ mod imp {
             );
             return;
         };
+        // Kunci isi registrasi: sama dengan yang terpasang =
+        // pertahankan (persisten antar-navigasi sehost, termasuk
+        // muat ulang dan kembali/maju). Berbeda (host/mesin/
+        // daftar berubah) = cabut lama, pasang baru.
+        let key = {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut hasher = DefaultHasher::new();
+            host.hash(&mut hasher);
+            resources.css.hash(&mut hasher);
+            resources.script.hash(&mut hasher);
+            resources.procedural.hash(&mut hasher);
+            hasher.finish()
+        };
         {
             let mut state = cosmetic.borrow_mut();
             state.exceptions = resources.exceptions.clone();
             state.generichide = resources.generichide;
+            state.last_url = url.to_string();
+            if state.prepared_key == key
+                && key != 0
+                && (!wait || state.script_ids.len() >= state.prepared_count)
+            {
+                drop(state);
+                emit(
+                    tx,
+                    ctx,
+                    WebEvent::Scriptlets {
+                        id,
+                        host,
+                        names: resources.scriptlet_names,
+                    },
+                );
+                return;
+            }
+            for script_id in state.script_ids.drain(..) {
+                let wide_id = wide(&script_id);
+                unsafe {
+                    let _ = webview
+                        .RemoveScriptToExecuteOnDocumentCreated(PCWSTR::from_raw(wide_id.as_ptr()));
+                }
+            }
+            state.prepared_key = key;
+            state.prepared_count = usize::MAX;
         }
+        let mut scripts: Vec<String> = Vec::new();
         if !resources.css.is_empty() {
-            add_document_created_script(
-                webview,
-                cosmetic,
-                &cosmetic_script(&host, "yukisurf-cosmetic", &resources.css),
-            );
+            scripts.push(cosmetic_script(&host, "yukisurf-cosmetic", &resources.css));
         }
         if !resources.script.trim().is_empty() {
-            add_document_created_script(
-                webview,
-                cosmetic,
-                &crate::scriptlets::wrap_scriptlet_script(&host, &resources.script),
-            );
+            scripts.push(crate::scriptlets::wrap_scriptlet_script(
+                &host,
+                &resources.script,
+            ));
         }
         if !resources.procedural.is_empty() {
-            add_document_created_script(
-                webview,
-                cosmetic,
-                &crate::adblock::procedural_script(&host, &resources.procedural),
-            );
+            scripts.push(crate::adblock::procedural_script(
+                &host,
+                &resources.procedural,
+            ));
+        }
+        cosmetic.borrow_mut().prepared_count = scripts.len();
+        for script in &scripts {
+            add_document_created_script(webview, cosmetic, script, tx, ctx, wait);
         }
         emit(
             tx,
@@ -2869,26 +2990,99 @@ mod imp {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_document_created_script(
         webview: &ICoreWebView2,
         cosmetic: &Rc<RefCell<CosmeticState>>,
         script: &str,
+        tx: &EventTx,
+        ctx: &egui::Context,
+        wait: bool,
     ) {
+        if wait {
+            // Tunggu handler registrasi selesai: hanya sesudah
+            // itu Microsoft menjamin script jalan sebelum script
+            // halaman pada navigasi berikutnya. Dipakai sebelum
+            // Navigate dari shell dan saat mesin diperbarui;
+            // tidak pernah dari dalam callback WebView2.
+            let (send, recv) = mpsc::channel::<std::result::Result<String, String>>();
+            let webview_clone = webview.clone();
+            let script_owned = script.to_string();
+            let result =
+                AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
+                    Box::new(move |handler| unsafe {
+                        let wide_script = wide(&script_owned);
+                        webview_clone
+                            .AddScriptToExecuteOnDocumentCreated(
+                                PCWSTR::from_raw(wide_script.as_ptr()),
+                                &handler,
+                            )
+                            .map_err(webview2_com::Error::WindowsError)
+                    }),
+                    Box::new(move |error_code, script_id| {
+                        let outcome = match error_code {
+                            Ok(()) if !script_id.is_empty() => Ok(script_id),
+                            Ok(()) => Err("id script kosong".to_string()),
+                            Err(e) => Err(format!("{e:?}")),
+                        };
+                        let _ = send.send(outcome);
+                        Ok(())
+                    }),
+                );
+            match result.map_err(|e| e.to_string()).and_then(|_| {
+                recv.recv()
+                    .map_err(|_| "registrasi script tidak merespons".to_string())?
+            }) {
+                Ok(script_id) => cosmetic.borrow_mut().script_ids.push(script_id),
+                Err(error) => {
+                    // Kegagalan registrasi tidak diam-diam: tanpa
+                    // ini scriptlet tidak jalan di document_start.
+                    cosmetic.borrow_mut().prepared_key = 0;
+                    emit(
+                        tx,
+                        ctx,
+                        WebEvent::Log(format!(
+                            "Registrasi scriptlet document-created gagal: {error}"
+                        )),
+                    );
+                }
+            }
+            return;
+        }
         let wide_script = wide(script);
         let cosmetic_clone = cosmetic.clone();
+        let (handler_tx, handler_ctx) = (tx.clone(), ctx.clone());
         let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
             move |error_code, script_id| {
                 // webview2-com mengonversi PCWSTR callback jadi String.
                 if error_code.is_ok() && !script_id.is_empty() {
                     cosmetic_clone.borrow_mut().script_ids.push(script_id);
+                } else {
+                    cosmetic_clone.borrow_mut().prepared_key = 0;
+                    emit(
+                        &handler_tx,
+                        &handler_ctx,
+                        WebEvent::Log(format!(
+                            "Registrasi scriptlet document-created gagal: {error_code:?}"
+                        )),
+                    );
                 }
                 Ok(())
             },
         ));
-        unsafe {
-            let _ = webview.AddScriptToExecuteOnDocumentCreated(
+        if let Err(e) = unsafe {
+            webview.AddScriptToExecuteOnDocumentCreated(
                 PCWSTR::from_raw(wide_script.as_ptr()),
                 &handler,
+            )
+        } {
+            cosmetic.borrow_mut().prepared_key = 0;
+            emit(
+                tx,
+                ctx,
+                WebEvent::Log(format!(
+                    "Registrasi scriptlet document-created gagal dimulai: {e}"
+                )),
             );
         }
     }
@@ -2896,19 +3090,49 @@ mod imp {
     /// Suntik CSS kosmetik ke dokumen yang sudah jalan (jaminan
     /// setelah navigasi selesai / SPA pindah rute), lalu minta
     /// class/id halaman untuk selector generik.
+    #[allow(clippy::too_many_arguments)]
     fn apply_cosmetic(
+        id: u64,
         webview: &ICoreWebView2,
         adblock: &Arc<AdblockShared>,
         cosmetic: &Rc<RefCell<CosmeticState>>,
         url: &str,
+        tx: &EventTx,
+        ctx: &egui::Context,
     ) {
         if url.is_empty() || url == "about:blank" {
             return;
         }
         let host = host_of(url);
         let Some(resources) = adblock.cosmetic(url) else {
+            // Mesin belum siap / adblock mati / whitelist:
+            // laporkan kosong supaya perisai tidak menampilkan
+            // nama basi dari dokumen/host sebelumnya (SPA).
+            emit(
+                tx,
+                ctx,
+                WebEvent::Scriptlets {
+                    id,
+                    host,
+                    names: Vec::new(),
+                },
+            );
             return;
         };
+        // Laporkan nama cocok SEBENARNYA untuk URL ini sesudah
+        // navigasi selesai/SPA pindah rute. Tanpa ini perisai
+        // bergantung hanya pada event prepare_cosmetic yang
+        // bisa terhapus NavStarting (bug 2026-12-31) atau basi
+        // saat SPA pindah dari watch ke Shorts.
+        emit(
+            tx,
+            ctx,
+            WebEvent::Scriptlets {
+                id,
+                host: host.clone(),
+                names: resources.scriptlet_names.clone(),
+            },
+        );
         {
             let mut state = cosmetic.borrow_mut();
             state.exceptions = resources.exceptions.clone();

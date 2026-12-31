@@ -11,21 +11,34 @@ Edge/Chrome dan update keamanan mesinnya diurus Microsoft.
 
 ## Status
 
-**v0.1.1 — disiapkan 2026-12-31, belum terbit.** Auto-scroll
-YouTube Shorts on/off (bawaan mati; tombol **Shorts** di toolbar
-atau Pengaturan > Umum; hanya tab aktif di youtube.com/shorts,
-sekali per video, tidak saat dijeda/tab latar/beku) + perbaikan
-anti-adblock YouTube: scriptlet kini dijamin terinjeksi (penanda
-per host, tanpa dobel), tab yang sudah terbuka menerima mesin
-baru setelah update daftar/engine siap, validasi sumber daya uBO
-mewajibkan scriptlet kunci terkini, unduhan sumber dicoba ulang
-3 kali, dan panel perisai/log menyebut sumber yang
-mati/gagal/basi. Reproduksi lokal 2026-12-31 dengan daftar +
-sumber resmi hari itu: 14 scriptlet cocok untuk
-www.youtube.com/watch (termasuk trusted-edit-inbound-object).
-Batas jujur: deteksi YouTube kucing-kucingan, dinding
-"Pemblokir iklan" bisa kembali; auto-scroll bergantung struktur
-halaman Shorts dan belum teruji di perangkat pemilik.
+**v0.1.2 — disiapkan 2026-12-31, belum terbit.** Perbaikan
+timing injeksi scriptlet: registrasi document-created kini
+ditunggu selesai sebelum navigasi dari shell dimulai
+(pre-registrasi), registrasi yang isinya sama dipertahankan
+persisten antar-navigasi sehost (termasuk muat ulang dan
+kembali/maju), mesin/daftar yang diperbarui memicu
+re-registrasi, dan kegagalan registrasi dicatat di log
+diagnostik — tidak lagi diam-diam. Panel perisai juga
+diperbaiki: nama scriptlet cocok kini dilaporkan sesudah
+navigasi selesai/SPA dan tidak lagi terhapus event
+NavStarting (urutan event lama membuat perisai selalu
+"tidak ada yang cocok" di YouTube/Shorts walau scriptlet
+terdaftar); cocok=0 di YouTube dilog dengan alasannya
+(mesin belum siap/sumber mati/pembaruan berjalan/tidak ada
+aturan cocok). Latar: di v0.1.1
+(terbit 2026-12-31) auto-scroll Shorts terverifikasi pemilik
+jalan lancar tanpa kendala, tetapi dinding "Pemblokir iklan"
+YouTube masih kena; registrasi scriptlet di
+NavigationStarting berlomba dengan pembuatan dokumen tujuan
+sehingga scriptlet anti-adblock bisa kalah cepat dari script
+halaman. Batas jujur: klik tautan pindah host dari dalam
+halaman — registrasi host baru untuk dokumen itu tetap
+asinkron (jaminan ExecuteScript menyusul setelah navigasi
+selesai); enforcement akun/IP dari sisi server YouTube bisa
+tetap kena walau scriptlet tepat waktu; deteksi YouTube
+kucing-kucingan, dinding bisa kembali. Belum teruji di
+perangkat pemilik; jangan klaim dinding sembuh sebelum
+pemilik membuktikannya.
 
 **v0.1.0 — rilis penuh terbit 2026-12-30** (Latest, bukan
 prerelease; 8 aset: Setup, zip, exe lepas, `YukiSurf.ps1`,

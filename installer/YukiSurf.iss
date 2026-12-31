@@ -19,7 +19,7 @@
 ; Kompilasi lokal (exe rilis ada di ..\dist\YukiSurf.exe):
 ;   ISCC.exe installer\YukiSurf.iss
 ; CI GitHub mengompilasi dari target\release dan menimpa versi:
-;   ISCC.exe /DMyAppVersion=0.1.1 ^
+;   ISCC.exe /DMyAppVersion=0.1.2 ^
 ;            /DMyAppExe=<path absolut yukisurf.exe> installer\YukiSurf.iss
 ;
 ; Binary belum ditandatangani kode, jadi Windows SmartScreen
@@ -30,7 +30,7 @@
 ; Indonesia untuk tugas, entri jalan, dan pertanyaan hapus data.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.1"
+  #define MyAppVersion "0.1.2"
 #endif
 #ifndef MyAppExe
   #define MyAppExe "..\dist\YukiSurf.exe"
@@ -51,9 +51,9 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}/releases
-VersionInfoVersion=0.1.1.0
+VersionInfoVersion=0.1.2.0
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=0.1.1.0
+VersionInfoProductVersion=0.1.2.0
 VersionInfoCompany={#MyAppPublisher}
 ; Per-pengguna, tanpa administrator.
 PrivilegesRequired=lowest

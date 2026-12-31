@@ -1,6 +1,49 @@
 # Changelog YukiSurf
 
-## v0.1.2 — Timing injeksi scriptlet (2026-12-31; belum terbit)
+## v0.1.3 — scriptletGlobals (2026-12-31; belum terbit)
+
+Umpan balik pemilik di v0.1.2 (terbit 2026-12-31): perisai
+jujur menyebut 14 scriptlet diterapkan, 55 request
+diblokir, dinding "Pemblokir iklan" tetap kena di sesi
+login; mematikan "Jangan kirim cookie pihak ketiga" tidak
+membantu; tab privat tanpa login jalan.
+
+Akar terbukti: wrapper penyuntik tidak mendefinisikan
+`scriptletGlobals` yang diharapkan scriptlet uBO (uBO
+mengisinya bcSecret/warOrigin/logLevel). Pemanggil pertama
+`safeSelf()` melempar ReferenceError, invokasi pertamanya
+mati diam-diam — di YouTube itu json-prune utama
+`playerResponse.adPlacements...` (terbukti Node VM
+2026-12-31: 36 invokasi, pertama gagal, sisanya jalan
+karena safeSelf.safe ter-cache); prevent-xhr juga mati
+membaca warOrigin.
+
+Fitur sekalian: tombol **Hapus data situs ini** di panel
+perisai — konfirmasi inline dua langkah (peringatan akan
+logout), cookie host + domain induk terdekat dihapus satu
+per satu via CookieManager (GetCookies + DeleteCookie;
+nama cookie wajib untuk DeleteCookies*, jadi enumerasi),
+storage lokal origin aktif dibersihkan, situs lain tidak
+disentuh, hasil + jumlah cookie dilog, halaman otomatis
+dimuat ulang. Tab privat: tombol nonaktif, host privat
+tidak dicatat. Logika domain (akhiran co.id dsb. tidak
+pernah jadi induk) + konfirmasi teruji unit.
+
+Perbaikan: `wrap_scriptlet_script` mendefinisikan
+`var scriptletGlobals={};` sebelum script scriptlet;
+objek kosong = jalur tanpa logger/WAR, persis uBO saat
+logger tertutup. Teruji unit (globals terdefinisi sebelum
+script). Versi 0.1.3 di updater/Cargo/installer/CI
+fallback, urutan 0.1.3 > 0.1.2 teruji.
+
+Batas jujur: penandaan akun/server YouTube masih mungkin
+(tab privat tanpa login jalan, sesi login kena bisa juga
+enforcement akun); `$replace` tidak didukung adblock-rust.
+Belum terbit, belum teruji di perangkat; rilis penuh 8 aset
+menyusul. Jangan klaim dinding sembuh sebelum pemilik
+membuktikannya di sesi login.
+
+## v0.1.2 — Timing injeksi scriptlet (terbit 2026-12-31)
 
 Umpan balik pemilik setelah v0.1.1 terbit 2026-12-31:
 auto-scroll YouTube Shorts jalan lancar, belum ada kendala;
@@ -57,11 +100,9 @@ ExecuteScript menyusul di NavigationCompleted, mungkin
 terlambat untuk script halaman yang jalan sangat awal).
 Enforcement akun/IP dari sisi server YouTube bisa tetap
 kena walau scriptlet tepat waktu. Deteksi YouTube
-kucing-kucingan, dinding bisa kembali. Belum terbit dan
-belum teruji di perangkat pemilik; rilis penuh (bukan
-prerelease) 8 aset menyusul, Setup + ps1 dari CI tag.
-Jangan klaim dinding sembuh sebelum pemilik
-membuktikannya.
+kucing-kucingan, dinding bisa kembali. Terbit rilis penuh
+2026-12-31, 8 aset. Teruji perangkat: perisai 14 scriptlet
+diterapkan, dinding tetap kena sesi login — lanjut v0.1.3.
 
 ## v0.1.1 — Auto-scroll Shorts + anti-adblock YouTube (terbit 2026-12-31)
 

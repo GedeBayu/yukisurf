@@ -529,13 +529,30 @@ YukiSurf (updater dua klik), script lama tidak menurunkan versi.
       masing-masing .sha256; Setup + ps1 diunggah CI tag
 - [ ] Konfirmasi pemilik update dua klik 6.1 -> 0.1.0
 
-- [ ] Dinding anti-adblock YouTube di perangkat pemilik
-      setelah v0.1.2 (di v0.1.1 masih kena menurut pemilik
-      2026-12-31; perisai scriptlet cocok > 0 saja tidak
-      cukup, timing registrasi yang diperbaiki; dinding
-      bisa kembali — kucing-kucingan)
+- [ ] Dinding anti-adblock YouTube sesi login setelah
+      v0.1.3 (v0.1.2: perisai 14 scriptlet, tetap kena;
+      privat tanpa login jalan; penandaan akun/server
+      masih mungkin; kucing-kucingan)
 
-### v0.1.2 — Timing injeksi scriptlet (disiapkan 2026-12-31; belum terbit)
+### v0.1.3 — scriptletGlobals (disiapkan 2026-12-31; belum terbit)
+
+Akar: `scriptletGlobals` tidak didefinisikan penyuntik;
+pemanggil pertama safeSelf() ReferenceError, json-prune
+utama YouTube + prevent-xhr mati diam-diam.
+
+- [x] Tombol Hapus data situs ini di panel perisai:
+      konfirmasi dua langkah, cookie host+induk +
+      storage lokal, log hasil, muat ulang otomatis,
+      nonaktif di privat, logika domain teruji
+- [x] `var scriptletGlobals={};` di wrapper sebelum
+      scriptlet, teruji unit urutannya
+- [x] Versi 0.1.3 semua permukaan + urutan 0.1.3 > 0.1.2
+- [ ] Publish rilis penuh v0.1.3, 8 aset (Setup + ps1 CI)
+- [ ] Uji perangkat sesi login: dinding hilang/masih
+      kena dicatat jujur ($replace tidak didukung
+      adblock-rust; enforcement akun bisa tetap kena)
+
+### v0.1.2 — Timing injeksi scriptlet (terbit 2026-12-31)
 
 Di v0.1.1 auto-scroll Shorts terverifikasi pemilik jalan
 lancar (2026-12-31), dinding YouTube masih kena: registrasi
@@ -555,11 +572,11 @@ dengan pembuatan dokumen tujuan.
       selesai/SPA, log cocok=0 YouTube beralasan + dedupe
 - [x] Versi 0.1.2 semua permukaan + urutan 0.1.2 > 0.1.1
       teruji
-- [ ] Publish rilis penuh v0.1.2, 8 aset (Setup + ps1 CI tag)
-- [ ] Uji perangkat: dinding YouTube hilang/masih kena
-      dicatat jujur (klik pindah host dari halaman tetap
-      asinkron; enforcement akun/IP server-side bisa tetap
-      kena; kucing-kucingan)
+- [x] Publish rilis penuh v0.1.2, 8 aset (Setup + ps1 CI)
+- [x] Uji perangkat 2026-12-31: perisai 14 scriptlet
+      diterapkan, dinding tetap kena sesi login; cookie
+      pihak ketiga mati tidak membantu; privat tanpa
+      login jalan — lanjut v0.1.3
 
 ### v0.1.1 — Auto-scroll Shorts + anti-adblock YouTube (terbit 2026-12-31)
 

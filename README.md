@@ -11,7 +11,30 @@ Edge/Chrome dan update keamanan mesinnya diurus Microsoft.
 
 ## Status
 
-**v0.1.2 — disiapkan 2026-12-31, belum terbit.** Perbaikan
+**v0.1.3 — disiapkan 2026-12-31, belum terbit.** Perbaikan
+akar scriptlet: `scriptletGlobals` tidak pernah didefinisikan
+penyuntik, sehingga pemanggil pertama `safeSelf()` melempar
+ReferenceError dan invokasi pertama mati diam-diam — di
+YouTube itu json-prune utama
+`playerResponse.adPlacements...`; prevent-xhr juga mati
+membaca warOrigin. Kini wrapper mendefinisikan
+`var scriptletGlobals={};` sebelum scriptlet (objek kosong =
+jalur tanpa logger/WAR, seperti uBO saat logger tertutup).
+Latar bukti pemilik 2026-12-31 di v0.1.2 (terbit hari yang
+sama): perisai jujur menyebut 14 scriptlet diterapkan, 55
+request diblokir, dinding tetap kena di sesi login; cookie
+pihak ketiga dimatikan tidak membantu; tab privat tanpa
+login jalan. Jujur: penandaan akun/server YouTube masih
+mungkin walau scriptlet kini utuh; `$replace` tidak
+didukung adblock-rust. Belum teruji di perangkat; jangan
+klaim dinding sembuh sebelum pemilik membuktikannya di sesi
+login. Sekalian tombol baru di panel perisai: **Hapus data
+situs ini** (konfirmasi dua langkah, peringatan logout;
+cookie host + domain induk terdekat dan storage lokal
+dihapus, situs lain tidak disentuh, lalu halaman dimuat
+ulang; nonaktif di tab privat).
+
+**v0.1.2 — terbit 2026-12-31.** Perbaikan
 timing injeksi scriptlet: registrasi document-created kini
 ditunggu selesai sebelum navigasi dari shell dimulai
 (pre-registrasi), registrasi yang isinya sama dipertahankan
@@ -36,9 +59,9 @@ halaman — registrasi host baru untuk dokumen itu tetap
 asinkron (jaminan ExecuteScript menyusul setelah navigasi
 selesai); enforcement akun/IP dari sisi server YouTube bisa
 tetap kena walau scriptlet tepat waktu; deteksi YouTube
-kucing-kucingan, dinding bisa kembali. Belum teruji di
-perangkat pemilik; jangan klaim dinding sembuh sebelum
-pemilik membuktikannya.
+kucing-kucingan, dinding bisa kembali. Teruji perangkat
+2026-12-31: perisai menyebut 14 scriptlet diterapkan tetapi
+dinding tetap kena di sesi login (lanjut v0.1.3 di atas).
 
 **v0.1.0 — rilis penuh terbit 2026-12-30** (Latest, bukan
 prerelease; 8 aset: Setup, zip, exe lepas, `YukiSurf.ps1`,

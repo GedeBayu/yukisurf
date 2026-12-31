@@ -577,6 +577,9 @@ pub struct YukiSurfApp {
     // peluncuran kedua lewat pipe, status default terakhir
     // dibaca (disegarkan saat tombol ditekan, bukan tiap frame).
     instance_rx: Receiver<InstanceEvent>,
+    /// Konfirmasi dua langkah "Hapus data situs ini"
+    /// (v0.1.3): host yang sudah diarm klik pertama.
+    clear_site_armed: Option<String>,
     default_browser_status: DefaultStatus,
 }
 
@@ -724,6 +727,7 @@ impl YukiSurfApp {
             custom_rule_error: None,
             rules_expanded: false,
             picker_pending: None,
+            clear_site_armed: None,
             permission_queue: Vec::new(),
             last_filter_schedule_check: Instant::now(),
             freeze_state: FreezeState::Normal,
@@ -3250,6 +3254,40 @@ impl YukiSurfApp {
                         } else {
                             format!("Auto-scroll Shorts: {error}")
                         });
+                    }
+                }
+                WebEvent::SiteDataCleared {
+                    id,
+                    host,
+                    deleted,
+                    error,
+                } => {
+                    let private = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map(|t| t.private)
+                        .unwrap_or(false);
+                    // Tab privat: tombol nonaktif, tapi bila
+                    // event datang juga host tidak dicatat.
+                    match error {
+                        None => self.log_line(if private {
+                            format!("Data situs tab privat dihapus ({deleted} cookie).")
+                        } else {
+                            format!(
+                                "Data situs {host} dihapus ({deleted} cookie + storage lokal); halaman dimuat ulang."
+                            )
+                        }),
+                        Some(e) => self.log_line(if private {
+                            format!("Hapus data situs tab privat gagal: {e}")
+                        } else {
+                            format!("Hapus data situs {host} gagal: {e}")
+                        }),
+                    }
+                    if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
+                        if let Some(view) = tab.view.as_ref() {
+                            view.reload();
+                        }
                     }
                 }
                 WebEvent::Log(message) => self.log_line(message),
@@ -7300,7 +7338,50 @@ impl YukiSurfApp {
                             self.settings_category = SettingsCategory::Adblock;
                             self.panel = Panel::Settings;
                         }
+                        if ui
+                            .add_enabled(!private, egui::Button::new("Hapus data situs ini"))
+                            .clicked()
+                        {
+                            match crate::web::clear_site_action(
+                                self.clear_site_armed.as_deref(),
+                                &host,
+                                private,
+                            ) {
+                                crate::web::ClearSiteAction::Arm => {
+                                    self.clear_site_armed = Some(host.clone());
+                                }
+                                crate::web::ClearSiteAction::Execute => {
+                                    self.clear_site_armed = None;
+                                    if let Some(view) = self.tabs[self.active].view.as_ref() {
+                                        view.clear_site_data(&host, &self.tx, &self.ctx);
+                                    }
+                                    self.panel = Panel::None;
+                                }
+                                crate::web::ClearSiteAction::Blocked => {}
+                            }
+                        }
                     });
+                    if self.clear_site_armed.as_deref() == Some(host.as_str()) && !private {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Hapus cookie + storage lokal {host} (termasuk domain induknya)? Kamu akan logout dari situs ini. Situs lain tidak disentuh."
+                            ))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("Ya, hapus & muat ulang").clicked() {
+                                self.clear_site_armed = None;
+                                if let Some(view) = self.tabs[self.active].view.as_ref() {
+                                    view.clear_site_data(&host, &self.tx, &self.ctx);
+                                }
+                                self.panel = Panel::None;
+                            }
+                            if ui.button("Batal").clicked() {
+                                self.clear_site_armed = None;
+                            }
+                        });
+                    }
                 }
                 ui.add_space(6.0);
                 ui.add(

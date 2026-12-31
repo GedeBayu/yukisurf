@@ -530,11 +530,38 @@ YukiSurf (updater dua klik), script lama tidak menurunkan versi.
 - [ ] Konfirmasi pemilik update dua klik 6.1 -> 0.1.0
 
 - [ ] Dinding anti-adblock YouTube di perangkat pemilik
-      setelah v0.1.1 (perisai menyebut scriptlet cocok > 0 di
-      www.youtube.com/watch; dinding bisa kembali —
-      kucing-kucingan)
+      setelah v0.1.2 (di v0.1.1 masih kena menurut pemilik
+      2026-12-31; perisai scriptlet cocok > 0 saja tidak
+      cukup, timing registrasi yang diperbaiki; dinding
+      bisa kembali — kucing-kucingan)
 
-### v0.1.1 — Auto-scroll Shorts + anti-adblock YouTube (disiapkan 2026-12-31; belum terbit)
+### v0.1.2 — Timing injeksi scriptlet (disiapkan 2026-12-31; belum terbit)
+
+Di v0.1.1 auto-scroll Shorts terverifikasi pemilik jalan
+lancar (2026-12-31), dinding YouTube masih kena: registrasi
+scriptlet document-created di NavigationStarting berlomba
+dengan pembuatan dokumen tujuan.
+
+- [x] Pre-registrasi ditunggu selesai sebelum navigasi
+      shell (`prepare_cosmetic(wait=true)` sebelum Navigate)
+- [x] Registrasi persisten per isi (hash
+      host+CSS+scriptlet+prosedural) antar-navigasi sehost;
+      re-registrasi ditunggu saat mesin/daftar update
+- [x] Kegagalan registrasi dilog diagnostik, kunci prepared
+      dikosongkan untuk coba lagi
+- [x] Perisai menampilkan nama scriptlet cocok sebenarnya:
+      urutan event NavStarting sebelum Scriptlets (akar
+      kosong terbukti), laporan ulang sesudah navigasi
+      selesai/SPA, log cocok=0 YouTube beralasan + dedupe
+- [x] Versi 0.1.2 semua permukaan + urutan 0.1.2 > 0.1.1
+      teruji
+- [ ] Publish rilis penuh v0.1.2, 8 aset (Setup + ps1 CI tag)
+- [ ] Uji perangkat: dinding YouTube hilang/masih kena
+      dicatat jujur (klik pindah host dari halaman tetap
+      asinkron; enforcement akun/IP server-side bisa tetap
+      kena; kucing-kucingan)
+
+### v0.1.1 — Auto-scroll Shorts + anti-adblock YouTube (terbit 2026-12-31)
 
 Diminta pemilik 2026-12-31 ("langsung bangun saja") + dinding
 "Pemblokir iklan" YouTube di hari yang sama dengan perisai
@@ -557,10 +584,11 @@ daya aktif segar.
       validasi scriptlet kunci, unduhan coba 3 kali, perisai/
       log menyebut sumber mati/gagal/basi
 - [x] Versi 0.1.1 semua permukaan + urutan versi teruji
-- [ ] Publish rilis penuh v0.1.1, 8 aset (Setup + ps1 CI tag)
-- [ ] Uji perangkat: Shorts selesai pindah sekali, jeda tidak
-      pindah, toggle langsung berlaku; perisai YouTube
-      scriptlet cocok, dinding hilang/kembali dicatat jujur
+- [x] Publish rilis penuh v0.1.1, 8 aset (Setup + ps1 CI tag)
+- [x] Uji perangkat auto-scroll Shorts: pemilik
+      2026-12-31 jalan lancar, belum ada kendala
+- [ ] Uji perangkat dinding YouTube: di v0.1.1 masih kena
+      menurut pemilik; lanjut di v0.1.2 di atas
 
 ## Tertunda / belum dijadwalkan
 

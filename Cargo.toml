@@ -1,6 +1,6 @@
 [package]
 name = "yukisurf"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "YukiSurf — browser ringan dengan adblock kuat dan Mode Beku. Shell egui, mesin WebView2."
 license = "Unlicense"
